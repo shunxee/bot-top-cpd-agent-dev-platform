@@ -2,6 +2,11 @@
 
 面向单人使用的 CPD Agent 开发平台。Windows 浏览器通过局域网访问部署在上位机的 React 工作台。Python 标准库服务管理 SQLite、文档、OpenCode Linux TUI 和交互式 OpenSSH 会话。
 
+## 下载和使用
+
+- [安装与使用指南](INSTALLATION.md)
+- [离线安装包与 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/tree/offline-packages)
+
 ## SLES 15 SP7 一键离线安装
 
 交付包面向 Linux x86_64。目标机预装 Python 3.6+（含 sqlite3、ssl 和 termios）、OpenSSH 客户端，使用可访问业务目录的普通 Linux 用户安装。前端构建产物和 OpenCode 1.19.6 二进制随包提供，安装时无需 Node.js、npm、pip 或外部镜像源。
