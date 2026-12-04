@@ -1,0 +1,249 @@
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowRight,
+  Cpu,
+  FileText,
+  Folder,
+  Network,
+  Plus,
+  Server,
+  Settings2,
+  Terminal as TerminalIcon,
+  Upload,
+} from 'lucide-react';
+import { api } from './api';
+import { Button, Heading, IconTile, Status } from './ui';
+
+export function ProfilesPage({
+  profiles,
+  profile,
+  editProfile,
+  connect,
+  openWorkspace,
+}) {
+  return (
+    <>
+      <Heading
+        title="环境配置"
+        text="为每套环境管理上位机、下位机和本地项目路径。"
+      >
+        <Button kind="primary" onClick={() => editProfile()}>
+          <Plus size={17} />
+          新建环境
+        </Button>
+      </Heading>
+      {profiles.length === 0 ? (
+        <div className="panel empty-state">
+          <IconTile icon={Network} color="blue" />
+          <h2>还没有环境配置</h2>
+          <p>添加一台上位机和 1–10 台下位机，开始配置 CPD 联调环境。</p>
+          <Button kind="primary" onClick={() => editProfile()}>
+            <Plus size={16} />
+            新建环境
+          </Button>
+        </div>
+      ) : (
+        <div className="profile-grid">
+          {profiles.map((item) => (
+            <section className="panel profile-card" key={item.id}>
+              <div className="panel-header">
+                <div className="panel-title">
+                  <Network size={19} />
+                  <h2>{item.name}</h2>
+                </div>
+                <Button onClick={() => editProfile(item)}>编辑</Button>
+              </div>
+              <div className="profile-body">
+                {[item.upper, ...item.lowers].map((host, index) => (
+                  <div className="host-row" key={index}>
+                    <IconTile
+                      icon={Server}
+                      color={index === 0 ? 'green' : 'blue'}
+                    />
+                    <div>
+                      <strong>{host.name}</strong>
+                      <small>
+                        {index === 0 ? '上位机' : '下位机'} ·{' '}
+                        {host.local
+                          ? '部署机'
+                          : host.username +
+                            '@' +
+                            host.address +
+                            ':' +
+                            host.port}
+                      </small>
+                    </div>
+                    {!host.local && (
+                      <Button onClick={() => connect(item, index - 1)}>
+                        <TerminalIcon size={14} />
+                        SSH
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                <div className="paths">
+                  <span>
+                    <Folder size={14} />
+                    CPD 项目
+                  </span>
+                  <code>{item.cpdPath}</code>
+                  <span>
+                    <Folder size={14} />
+                    测试项目
+                  </span>
+                  <code>{item.testPath}</code>
+                </div>
+                <Button
+                  kind={item.id === profile?.id ? 'secondary' : 'primary'}
+                  onClick={() => openWorkspace(item.id)}
+                >
+                  {item.id === profile?.id ? '打开工作台' : '设为当前环境'}
+                  <ArrowRight size={15} />
+                </Button>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function DocsPage({ authenticated, protectedAction, notify }) {
+  const [docs, setDocs] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const upload = useRef(null);
+  const reportError = useEffectEvent(notify);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    api('docs', { signal: controller.signal })
+      .then(setDocs)
+      .catch((error) => {
+        if (!controller.signal.aborted) reportError(error.message);
+      });
+    return () => controller.abort();
+  }, [authenticated]);
+
+  const requestUpload = () => protectedAction(() => upload.current?.click());
+  const uploadDocs = async (files) => {
+    setBusy(true);
+    const failures = [];
+    try {
+      for (const file of files) {
+        try {
+          await api('docs/' + encodeURIComponent(file.name), {
+            method: 'PUT',
+            raw: true,
+            body: file,
+          });
+        } catch (error) {
+          failures.push(file.name + '：' + error.message);
+        }
+      }
+      setDocs(await api('docs'));
+      notify(failures.length ? failures.join(' · ') : '文档上传完成');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Heading
+        title="项目文档"
+        text="上传设计文档和补充资料，供 CPD Agent 在工作区中读取。"
+      >
+        <Button kind="primary" onClick={requestUpload} disabled={busy}>
+          <Upload size={16} />
+          上传文档
+        </Button>
+      </Heading>
+      <input
+        ref={upload}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.target.files);
+          event.target.value = '';
+          if (files.length) uploadDocs(files);
+        }}
+      />
+      {docs.length === 0 ? (
+        <div className="panel empty-state">
+          <IconTile icon={Folder} color="blue" />
+          <h2>项目文档</h2>
+          <p>
+            {authenticated
+              ? '上传文件到 docs 目录，单个文件最大 20 MB。'
+              : '解锁工作区后可查看和上传文档。'}
+          </p>
+          <Button onClick={requestUpload} disabled={busy}>
+            <Upload size={15} />
+            上传文档
+          </Button>
+        </div>
+      ) : (
+        <section className="panel docs-list">
+          {docs.map((file) => (
+            <div className="host-row" key={file.name}>
+              <IconTile icon={FileText} color="blue" />
+              <div>
+                <strong>{file.name}</strong>
+                <small>{file.size.toLocaleString()} B</small>
+              </div>
+              <a
+                className="button secondary"
+                href={'/api/docs/' + encodeURIComponent(file.name)}
+                download
+              >
+                <ArrowDownToLine size={15} />
+                下载
+              </a>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
+export function ModelPage({ state, openModel }) {
+  return (
+    <>
+      <Heading
+        title="模型设置"
+        text="配置公司内部 ModelGate 服务及 OpenCode 默认模型。"
+      >
+        <Button kind="primary" onClick={openModel}>
+          <Settings2 size={16} />
+          编辑设置
+        </Button>
+      </Heading>
+      <section className="panel model-summary">
+        <div className="provider-box">
+          <IconTile icon={Cpu} />
+          <div>
+            <strong>StarMind</strong>
+            <small>OpenAI-compatible · Chat Completions</small>
+          </div>
+          <Status ready={state.hasKey}>
+            {state.hasKey ? '已配置' : '待配置'}
+          </Status>
+        </div>
+        <dl>
+          <dt>API 地址</dt>
+          <dd>{state.baseURL}</dd>
+          <dt>默认模型</dt>
+          <dd>{state.model}</dd>
+          <dt>可用模型</dt>
+          <dd>GLM5.3-Flash · deepseek · any</dd>
+        </dl>
+      </section>
+    </>
+  );
+}
