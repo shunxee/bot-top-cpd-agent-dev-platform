@@ -1,0 +1,824 @@
+import { useEffect, useEffectEvent, useId, useState } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowRight,
+  Braces,
+  Check,
+  ChevronDown,
+  CircleHelp,
+  FileText,
+  GitBranch,
+  GitMerge,
+  Layers3,
+  Play,
+  Rocket,
+  Square,
+  Terminal,
+  Upload,
+  Workflow as WorkflowIcon,
+} from 'lucide-react';
+import { api } from './api';
+import { TerminalPanel } from './dashboard';
+import { Button, Heading } from './ui';
+
+export const STAGES = [
+  {
+    id: 'word',
+    index: '01',
+    name: 'Word 转 Markdown',
+    detail: '上传 SDFS 文档，核对原文、流程图与 UML。',
+    icon: FileText,
+  },
+  {
+    id: 'develop',
+    index: '02',
+    name: 'CPD 自动开发',
+    detail: '根据确认的需求，在 CPD 项目中生成或修改代码。',
+    icon: Braces,
+  },
+  {
+    id: 'release',
+    index: '03',
+    name: '出包、部署与 IT',
+    detail: '按流水线出包、部署和执行集成测试，交付已验证的代码。',
+    icon: Rocket,
+  },
+];
+
+const LABELS = {
+  pending: '待开始',
+  running: '运行中',
+  question: '待澄清',
+  done: '已完成',
+  failed: '需处理',
+};
+const IMAGES = /\.(png|jpe?g|gif|webp)$/i;
+const TEXT = /\.(md|txt|puml|uml|mmd|log|json)$/i;
+
+export function Home({ navigate }) {
+  return (
+    <div className="home-page">
+      <section className="home-hero">
+        <div className="home-copy">
+          <div className="home-label">
+            <WorkflowIcon size={17} /> CPD 开发工作流
+          </div>
+          <h1>
+            从设计文档
+            <br />
+            到可交付代码<span>。</span>
+          </h1>
+          <p>
+            导入 SDFS 文档，由 Agent 解析需求、修改 CPD
+            项目，再按流水线完成出包、部署和集成测试。
+          </p>
+          <Button kind="primary" onClick={() => navigate('workspace')}>
+            打开开发工作台 <ArrowRight size={17} />
+          </Button>
+        </div>
+        <div className="home-flow" aria-label="流程导航">
+          {STAGES.map(({ id, index, name, detail, icon: Icon }) => (
+            <button key={id} className="home-step" onClick={() => navigate(id)}>
+              <span className="flow-index">{index}</span>
+              <span className="flow-icon">
+                <Icon size={22} />
+              </span>
+              <span>
+                <strong>{name}</strong>
+                <small>{detail}</small>
+              </span>
+              <ArrowRight size={16} />
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="home-links">
+        <button onClick={() => navigate('profiles')}>
+          <Layers3 size={21} />
+          <span>
+            <strong>环境配置</strong>
+            <small>配置 CPD 项目、测试目录和上下位机。</small>
+          </span>
+          <ArrowRight size={16} />
+        </button>
+        <button onClick={() => navigate('skills')}>
+          <Braces size={21} />
+          <span>
+            <strong>技能库</strong>
+            <small>管理各工作流节点使用的技能。</small>
+          </span>
+          <ArrowRight size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Status({ status = 'pending' }) {
+  return (
+    <span className={'flow-status ' + status}>
+      {status === 'done' ? <Check size={13} /> : <i />}
+      {LABELS[status]}
+    </span>
+  );
+}
+
+function Collapsible({ terminalProps, log }) {
+  return (
+    <details className="console-drawer">
+      <summary>
+        <Terminal size={17} />
+        {log ? '执行日志与终端' : '共享终端'}
+        <ChevronDown size={16} />
+      </summary>
+      {log ? <LogViewer url={log} /> : null}
+      <TerminalOnOpen {...terminalProps} />
+    </details>
+  );
+}
+
+function TerminalOnOpen(props) {
+  const [mounted, setMounted] = useState(false);
+  if (!mounted)
+    return (
+      <div className="console-open">
+        <Button onClick={() => setMounted(true)}>
+          <Terminal size={15} />
+          显示共享终端
+        </Button>
+      </div>
+    );
+  return <TerminalPanel {...props} />;
+}
+
+function LogViewer({ url }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="console-open">
+      <Button onClick={() => setShown((value) => !value)}>
+        {shown ? '收起执行日志' : '查看执行日志'}
+      </Button>
+      {shown ? <TextPreview url={url} /> : null}
+    </div>
+  );
+}
+
+function TextPreview({ url }) {
+  const [state, setState] = useState({ loading: true });
+  useEffect(() => {
+    const controller = new AbortController();
+    api(url + '?preview=1', { signal: controller.signal })
+      .then(({ text }) => setState({ text }))
+      .catch((error) => {
+        if (!controller.signal.aborted) setState({ error: error.message });
+      });
+    return () => controller.abort();
+  }, [url]);
+  if (state.loading) return <p className="preview-copy">正在读取…</p>;
+  if (state.error) return <p className="preview-copy">{state.error}</p>;
+  return <pre className="artifact-preview">{state.text}</pre>;
+}
+
+function Artifacts({ base, stage, files, source }) {
+  const [selected, setSelected] = useState(null);
+  const output = files.filter((name) => !name.endsWith('.log'));
+  const images = [
+    ...source
+      .filter((name) => IMAGES.test(name))
+      .map((name) => ['input', name]),
+    ...output.filter((name) => IMAGES.test(name)).map((name) => [stage, name]),
+  ];
+  const entries = [
+    ...source.map((name) => ['input', name]),
+    ...output.map((name) => [stage, name]),
+  ];
+  const url = (group, name) =>
+    base + '/files/' + group + '/' + encodeURIComponent(name);
+  if (!entries.length) return null;
+  return (
+    <section className="flow-section" aria-labelledby="artifacts-title">
+      <h2 id="artifacts-title">产物与比对</h2>
+      {stage === 'word' ? (
+        <div className="comparison-grid">
+          <div>
+            <h3>Word 原文</h3>
+            {source.includes('source.txt') ? (
+              <TextPreview
+                key={url('input', 'source.txt')}
+                url={url('input', 'source.txt')}
+              />
+            ) : (
+              <p>上传文档后可查看原文。</p>
+            )}
+          </div>
+          <div>
+            <h3>生成的 Markdown</h3>
+            {files.includes('requirements.md') ? (
+              <TextPreview
+                key={url(stage, 'requirements.md')}
+                url={url(stage, 'requirements.md')}
+              />
+            ) : (
+              <p>转换完成后可查看 Markdown。</p>
+            )}
+          </div>
+        </div>
+      ) : null}
+      {images.length ? (
+        <div className="diagram-grid">
+          {images.map(([group, name]) => (
+            <a key={group + name} href={'/api/' + url(group, name)} download>
+              <img
+                loading="lazy"
+                src={'/api/' + url(group, name) + '?preview=1'}
+                alt={
+                  (group === 'input' ? 'Word 原图 ' : '生成的流程图 ') + name
+                }
+              />
+              <span>{name}</span>
+            </a>
+          ))}
+        </div>
+      ) : null}
+      <ul className="artifact-list">
+        {entries.map(([group, name]) => (
+          <li key={group + name}>
+            <FileText size={16} />
+            <span>{name}</span>
+            {TEXT.test(name) ? (
+              <Button onClick={() => setSelected([group, name])}>查看</Button>
+            ) : null}
+            <a
+              className="button secondary"
+              href={'/api/' + url(group, name)}
+              download
+            >
+              <ArrowDownToLine size={15} />
+              下载
+            </a>
+          </li>
+        ))}
+      </ul>
+      {selected ? (
+        <div className="selected-artifact">
+          <h3>{selected[1]}</h3>
+          <TextPreview key={selected.join('/')} url={url(...selected)} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function Clarification({ questions, onSubmit, busy }) {
+  const id = useId();
+  return (
+    <form
+      className="flow-section form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        onSubmit(
+          questions.map((_, index) =>
+            String(
+              values.get('answer-' + index) ||
+                values.get('option-' + index) ||
+                '',
+            ),
+          ),
+        );
+      }}
+    >
+      <h2>
+        <CircleHelp size={19} /> 需要确认的需求
+      </h2>
+      {questions.map((item, index) => (
+        <fieldset key={index}>
+          <legend>{item.question}</legend>
+          {item.options?.map((option, choice) => (
+            <label className="check-field" key={choice}>
+              <input type="radio" name={'option-' + index} value={option} />
+              {option}
+            </label>
+          ))}
+          <label className="field" htmlFor={id + index}>
+            文字回复
+            <textarea
+              id={id + index}
+              name={'answer-' + index}
+              rows={2}
+              maxLength={4000}
+              placeholder="可填写自己的说明"
+            />
+          </label>
+        </fieldset>
+      ))}
+      <div>
+        <Button kind="primary" disabled={busy}>
+          提交回答并继续 <ArrowRight size={16} />
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function NodeSettings({ node, stage, skills, busy, save, run }) {
+  return (
+    <form
+      className="flow-section form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const body = {
+          skill: fields.get('skill'),
+          prompt: fields.get('prompt'),
+        };
+        if (stage === 'release') body.pipeline = fields.get('pipeline');
+        save(body, event.nativeEvent.submitter?.value === 'run');
+      }}
+    >
+      <h2>节点配置</h2>
+      <label className="field">
+        执行技能
+        <select name="skill" defaultValue={node.skill}>
+          {skills.map((skill) => (
+            <option key={skill.name} value={skill.name}>
+              {skill.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        {stage === 'release' ? '流水线执行计划' : '给 Agent 的补充说明'}
+        <textarea
+          name="prompt"
+          rows={4}
+          maxLength={24000}
+          required={stage === 'release'}
+          defaultValue={node.prompt}
+        />
+      </label>
+      {stage === 'release' ? (
+        <label className="field">
+          流水线 JSON（每条命令为 argv 数组）
+          <textarea
+            className="mono-input"
+            name="pipeline"
+            rows={9}
+            required
+            defaultValue={
+              node.pipeline ? JSON.stringify(node.pipeline, null, 2) : ''
+            }
+            placeholder={
+              '{\n  "package": [["./package.sh"]],\n  "deploy": [["./deploy.sh"]],\n  "it": [["./run-it.sh"]]\n}'
+            }
+          />
+          <small>
+            出包、部署在 CPD 项目目录执行，IT
+            在测试项目目录执行。请填写实际命令与目标环境。
+          </small>
+        </label>
+      ) : null}
+      <div className="flow-actions">
+        <Button disabled={busy} type="submit" value="save">
+          保存配置
+        </Button>
+        {node.status !== 'question' ? (
+          <Button
+            disabled={busy || !run}
+            kind="primary"
+            type="submit"
+            value="run"
+          >
+            <Play size={15} />
+            {stage === 'release' ? '运行出包、部署与 IT' : '执行节点'}
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+export function WorkflowPage({
+  page,
+  profile,
+  authenticated,
+  hasKey,
+  protect,
+  navigate,
+  notify,
+  terminalProps,
+}) {
+  const [workflow, setWorkflow] = useState(null);
+  const [skills, setSkills] = useState([]);
+  const [working, setWorking] = useState(false);
+  const [automatic, setAutomatic] = useState(false);
+  const base = profile ? 'workflow/' + profile.id : null;
+  const report = useEffectEvent(notify);
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    api('skills', { signal: controller.signal })
+      .then(setSkills)
+      .catch((error) => {
+        if (!controller.signal.aborted) report(error.message);
+      });
+    return () => controller.abort();
+  }, [authenticated]);
+  useEffect(() => {
+    if (!authenticated || !base) return;
+    const controller = new AbortController();
+    let timer;
+    let stopped = false;
+    const refresh = async () => {
+      try {
+        const value = await api(base, { signal: controller.signal });
+        if (!stopped) setWorkflow(value);
+        if (!stopped && value.busy) timer = setTimeout(refresh, 1000);
+      } catch (error) {
+        if (!controller.signal.aborted) report(error.message);
+      }
+    };
+    refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [authenticated, base, working]);
+  const action = async (fn) => {
+    setWorking(true);
+    try {
+      await fn();
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setWorking(false);
+    }
+  };
+  const post = async (path, body = {}) =>
+    setWorkflow(await api(base + '/' + path, { method: 'POST', body }));
+  const stage = STAGES.find((item) => item.id === page);
+  const node = workflow?.stages[page];
+  const next = STAGES.find(
+    (item) => workflow?.stages[item.id].status !== 'done',
+  );
+  const busy = working || workflow?.busy;
+  const eligible =
+    stage &&
+    workflow?.source &&
+    STAGES.slice(0, STAGES.indexOf(stage)).every(
+      (item) => workflow?.stages[item.id].status === 'done',
+    );
+  const jobState = stage && node?.status;
+  const logName =
+    node?.files?.find((name) => name === 'pipeline.log') ||
+    node?.files?.find((name) => name === 'agent.log');
+  const log = logName ? base + '/files/' + stage.id + '/' + logName : null;
+  const canRun = eligible && hasKey && !busy;
+  const save = (body, immediately) =>
+    action(async () => {
+      if (body.pipeline !== undefined) {
+        try {
+          body.pipeline = JSON.parse(body.pipeline);
+        } catch {
+          throw new Error('流水线 JSON 格式无效');
+        }
+      }
+      await post(page + '/settings', body);
+      if (immediately) await post(page + '/run');
+      else notify('节点配置已保存');
+    });
+  const header = stage ? (
+    <Heading title={stage.name} text={stage.detail}>
+      <Button onClick={() => navigate('workspace')}>
+        返回工作台 <ArrowRight size={15} />
+      </Button>
+    </Heading>
+  ) : (
+    <Heading
+      title="开发工作台"
+      text={
+        profile ? '当前环境 · ' + profile.name : '选择环境后开始 CPD 工作流。'
+      }
+    >
+      <Button onClick={() => navigate('profiles')}>
+        管理环境 <ArrowRight size={15} />
+      </Button>
+    </Heading>
+  );
+
+  return (
+    <>
+      {header}
+      {!stage ? (
+        <section className="workflow-map" aria-label="CPD 工作流">
+          {STAGES.map(({ id, index, name, detail, icon: Icon }) => (
+            <button
+              key={id}
+              className="workflow-node"
+              onClick={() => navigate(id)}
+            >
+              <div className="node-top">
+                <span>{index}</span>
+                <Status status={workflow?.stages[id]?.status} />
+              </div>
+              <Icon size={25} />
+              <strong>{name}</strong>
+              <small>{detail}</small>
+              <span className="node-link">
+                打开节点 <ArrowRight size={15} />
+              </span>
+            </button>
+          ))}
+        </section>
+      ) : null}
+      {!authenticated ? (
+        <section className="flow-section flow-prompt">
+          <h2>解锁工作区</h2>
+          <Button kind="primary" onClick={() => protect(() => {})}>
+            输入访问口令
+          </Button>
+        </section>
+      ) : !profile ? (
+        <section className="flow-section flow-prompt">
+          <h2>需要一个联调环境</h2>
+          <Button kind="primary" onClick={() => navigate('profiles')}>
+            配置环境
+          </Button>
+        </section>
+      ) : !workflow ? (
+        <p role="status">正在读取工作流…</p>
+      ) : null}
+      {!stage && workflow ? (
+        <section className="flow-section overview-controls">
+          <div>
+            <h2>一键运行</h2>
+            <p>
+              先上传
+              Word、配置模型和保存流水线。运行时按节点顺序执行，遇到澄清问题会暂停。
+            </p>
+          </div>
+          {workflow.busy ? (
+            <Button onClick={() => action(() => post('stop'))}>
+              <Square size={15} />
+              停止运行
+            </Button>
+          ) : next ? (
+            <div className="flow-actions">
+              {workflow.source &&
+              workflow.stages.release.pipeline &&
+              hasKey &&
+              workflow.stages[next.id].status !== 'question' ? (
+                <>
+                  <label className="check-field">
+                    <input
+                      type="checkbox"
+                      checked={automatic}
+                      onChange={(event) => setAutomatic(event.target.checked)}
+                    />
+                    确认执行出包、部署与 IT
+                  </label>
+                  <Button
+                    disabled={busy || !automatic}
+                    kind="primary"
+                    onClick={() =>
+                      action(() => post(next.id + '/run', { automatic: true }))
+                    }
+                  >
+                    <Play size={15} />
+                    一键运行
+                  </Button>
+                </>
+              ) : (
+                <Button kind="primary" onClick={() => navigate(next.id)}>
+                  打开当前节点 <ArrowRight size={15} />
+                </Button>
+              )}
+            </div>
+          ) : (
+            <Button
+              onClick={() => {
+                if (
+                  window.confirm(
+                    '开始新的工作流？当前页面将切换到新的运行记录。',
+                  )
+                )
+                  action(() => post('reset'));
+              }}
+            >
+              新建工作流
+            </Button>
+          )}
+        </section>
+      ) : null}
+      {stage && node ? (
+        <>
+          <div className="stage-status">
+            <Status status={jobState} />
+            {node.error ? <p role="alert">{node.error}</p> : null}
+            {jobState === 'running' ? (
+              <Button onClick={() => action(() => post('stop'))}>
+                <Square size={14} />
+                停止执行
+              </Button>
+            ) : null}
+          </div>
+          {page === 'word' && jobState !== 'done' ? (
+            <section className="flow-section source-upload">
+              <label className="upload-tile">
+                <Upload size={22} />
+                <strong>
+                  {workflow.source ? '替换 Word 文档' : '上传 Word 文档'}
+                </strong>
+                <small>.docx · 不超过 20 MiB</small>
+                <input
+                  type="file"
+                  accept=".docx"
+                  disabled={busy}
+                  onChange={(event) => {
+                    const file = event.target.files[0];
+                    event.target.value = '';
+                    if (file)
+                      action(async () =>
+                        setWorkflow(
+                          await api(base + '/source', {
+                            method: 'PUT',
+                            raw: true,
+                            body: file,
+                          }),
+                        ),
+                      );
+                  }}
+                />
+              </label>
+              {workflow.source ? (
+                <span>
+                  <Check size={15} />
+                  源文档已上传
+                </span>
+              ) : null}
+            </section>
+          ) : null}
+          {jobState === 'question' ? (
+            <Clarification
+              questions={node.questions}
+              busy={busy}
+              onSubmit={(responses) =>
+                action(() => post(page + '/run', { responses }))
+              }
+            />
+          ) : null}
+          {jobState !== 'done' ? (
+            <NodeSettings
+              key={node.skill + ':' + skills.length}
+              node={node}
+              stage={page}
+              skills={skills}
+              busy={busy}
+              run={canRun}
+              save={save}
+            />
+          ) : null}
+          {jobState === 'done' && page !== 'release' ? (
+            <div className="flow-actions stage-next">
+              <Button
+                kind="primary"
+                onClick={() => navigate(STAGES[STAGES.indexOf(stage) + 1].id)}
+              >
+                进入下一节点 <ArrowRight size={15} />
+              </Button>
+            </div>
+          ) : null}
+          <Artifacts
+            base={base}
+            stage={page}
+            files={node.files}
+            source={page === 'word' ? workflow.sourceFiles : []}
+          />
+          {page === 'release' && jobState === 'done' ? (
+            <form
+              className="flow-section form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const fields = new FormData(event.currentTarget);
+                action(async () => {
+                  const result = await api(base + '/push', {
+                    method: 'POST',
+                    body: {
+                      remote: fields.get('remote'),
+                      branch: fields.get('branch'),
+                    },
+                  });
+                  notify('已推送 ' + result.remote + '/' + result.branch);
+                  setWorkflow(await api(base));
+                });
+              }}
+            >
+              <h2>
+                <GitBranch size={19} /> Git 交付
+              </h2>
+              <p>
+                IT 已通过。可下载代码包，或使用 CPD 仓库中已配置的 Git remote
+                推送已验证的变更。
+              </p>
+              <label className="field">
+                Git remote 名称
+                <input name="remote" defaultValue="origin" required />
+              </label>
+              <label className="field">
+                目标分支
+                <input
+                  name="branch"
+                  required
+                  placeholder="例如 feature/cpd-update"
+                />
+              </label>
+              <label className="check-field">
+                <input type="checkbox" required />
+                确认提交并推送本次变更
+              </label>
+              <div>
+                <Button kind="primary" disabled={busy}>
+                  <GitMerge size={15} />
+                  提交并推送
+                </Button>
+              </div>
+              {workflow.push ? (
+                <p>
+                  已推送 {workflow.push.remote}/{workflow.push.branch} ·{' '}
+                  {workflow.push.commit.slice(0, 12)}
+                </p>
+              ) : null}
+            </form>
+          ) : null}
+        </>
+      ) : null}
+      <Collapsible terminalProps={terminalProps} log={log} />
+    </>
+  );
+}
+
+export function SkillUpload({ authenticated, protect, notify }) {
+  const [skills, setSkills] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const report = useEffectEvent(notify);
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    api('skills', { signal: controller.signal })
+      .then(setSkills)
+      .catch((error) => {
+        if (!controller.signal.aborted) report(error.message);
+      });
+    return () => controller.abort();
+  }, [authenticated]);
+  return (
+    <section className="flow-section">
+      <h2>自定义技能</h2>
+      {authenticated ? (
+        <label className="upload-tile">
+          <Upload size={21} />
+          <strong>上传技能 ZIP</strong>
+          <small>包含 SKILL.md · 不超过 20 MiB</small>
+          <input
+            type="file"
+            accept=".zip"
+            disabled={busy}
+            onChange={async (event) => {
+              const file = event.target.files[0];
+              event.target.value = '';
+              if (!file) return;
+              setBusy(true);
+              try {
+                const result = await api('skills', {
+                  method: 'PUT',
+                  raw: true,
+                  body: file,
+                });
+                setSkills(await api('skills'));
+                notify('技能已导入 · ' + result.name);
+              } catch (error) {
+                notify(error.message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </label>
+      ) : (
+        <Button onClick={() => protect(() => {})}>解锁后上传</Button>
+      )}
+      <ul className="uploaded-skills">
+        {skills
+          .filter((skill) => skill.origin === 'uploaded')
+          .map((skill) => (
+            <li key={skill.name}>
+              <FileText size={17} />
+              <strong>{skill.name}</strong>
+              <span>{skill.description}</span>
+            </li>
+          ))}
+      </ul>
+    </section>
+  );
+}

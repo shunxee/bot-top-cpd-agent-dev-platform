@@ -20,7 +20,7 @@ curl -fsSL "https://raw.githubusercontent.com/anomalyco/opencode/v$engine_versio
 for dependency in react react-dom scheduler lucide-react @xterm/xterm @xterm/addon-fit; do
     cp "node_modules/$dependency/LICENSE" "$package_dir/licenses/${dependency##*/}.txt"
 done
-cp -R -- server.py modelgate.py install.sh README.md dist skills "$package_dir/"
+cp -R -- server.py modelgate.py workflow.py workflow_runtime.py INSTALLATION.md install.sh README.md dist skills "$package_dir/"
 tar -czf "$archive" -C "$stage" "$name"
 (cd "$(dirname "$archive")" && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
 printf '离线包 %s\n' "$archive"

@@ -39,8 +39,11 @@ if [[ -f "$pid_file" ]]; then
     fi
 fi
 if [[ "$source_dir" != "$target_dir" ]]; then
-    cp -R -- "$source_dir/server.py" "$source_dir/modelgate.py" "$source_dir/dist" \
+    cp -R -- "$source_dir/server.py" "$source_dir/modelgate.py" "$source_dir/workflow.py" "$source_dir/workflow_runtime.py" "$source_dir/dist" \
         "$source_dir/vendor" "$source_dir/skills" "$source_dir/README.md" "$target_dir/"
+    if [[ -f "$source_dir/INSTALLATION.md" ]]; then
+        cp -- "$source_dir/INSTALLATION.md" "$target_dir/"
+    fi
     if [[ -d "$source_dir/licenses" ]]; then
         cp -R -- "$source_dir/licenses" "$target_dir/"
     fi

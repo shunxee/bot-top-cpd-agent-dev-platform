@@ -14,9 +14,9 @@ export default function TerminalView({ sessionId, onExit, notify }) {
       fontSize: 13,
       cursorBlink: true,
       theme: {
-        background: '#1b2227',
-        foreground: '#d7e5ec',
-        cursor: '#9cd8c3',
+        background: '#262626',
+        foreground: '#ececec',
+        cursor: '#d5d5d5',
       },
     });
     const fit = new FitAddon();

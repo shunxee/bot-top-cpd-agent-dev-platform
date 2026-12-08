@@ -24,14 +24,18 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from modelgate import ModelGateRelay
+from workflow import (STAGES, MAX_ZIP, IMAGE_TYPES, TEXT_TYPES, WorkflowError,
+                      install_skill, skill_catalog, artifacts)
+from workflow_runtime import Workflow
 
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("CPD_DATA_DIR", str(ROOT / "data"))).resolve()
 DOCS = Path(os.environ.get("CPD_DOCS_DIR", str(ROOT / "docs"))).resolve()
+UPLOADED_SKILLS = DATA / "skills"
 OPENCODE = ROOT / "vendor" / "opencode"
 MODELS = ("GLM5.3-Flash", "deepseek", "any")
 DEFAULT_URL = "http://models.sicarrier.com/v1"
@@ -135,11 +139,54 @@ def opencode_config(settings, relay):
                                             "apiKey": "{env:CPD_MODELGATE_RELAY_TOKEN}"},
                                 "models": {name: dict(model, name=name) for name in MODELS}}},
         "autoupdate": False,
-        "skills": {"paths": [str(ROOT / "skills")]},
+        "skills": {"paths": [str(ROOT / "skills"), str(UPLOADED_SKILLS)]},
         "instructions": [str(DATA / "workspace-context.md")],
         "permission": {"bash": "ask", "edit": "ask", "external_directory": "ask",
                        "webfetch": "ask", "websearch": "ask"},
     }
+
+
+def skill_paths():
+    return {file.parent.name: file for root in (ROOT / "skills", UPLOADED_SKILLS)
+            for file in root.glob("*/SKILL.md") if file.is_file()}
+
+
+def opencode_env(settings, relay, configuration):
+    env = dict(os.environ, CPD_MODELGATE_RELAY_TOKEN=relay.token,
+               NO_PROXY="127.0.0.1,localhost," + os.environ.get("NO_PROXY", ""),
+               no_proxy="127.0.0.1,localhost," + os.environ.get("no_proxy", ""),
+               OPENCODE_CONFIG_CONTENT=json.dumps(configuration),
+               OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_MODELS_FETCH="true",
+               OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
+    for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        env[key] = str(DATA / "opencode" / key.lower())
+    return env
+
+
+def workflow_agent(cwd, prompt, stage, folder, cpd, tests):
+    settings = config()
+    if not settings.get("key"):
+        raise WorkflowError("请先配置 ModelGate API Key")
+    if not OPENCODE.is_file() or not os.access(str(OPENCODE), os.X_OK):
+        raise WorkflowError("缺少内置 OpenCode")
+    relay = ModelGateRelay(settings)
+    configuration = opencode_config(settings, relay)
+    configuration.pop("instructions")
+    external = {"*": "deny"}
+    for path in (folder, cpd, tests, ROOT / "skills", UPLOADED_SKILLS):
+        external[str(path)] = "allow"
+        external[str(path / "*")] = "allow"
+    configuration["permission"] = {
+        "bash": "deny" if stage == "release" else "allow",
+        "edit": "allow",
+        "external_directory": external,
+        "webfetch": "deny", "websearch": "deny",
+    }
+    env = opencode_env(settings, relay, configuration)
+    return [str(OPENCODE), "run", "--format", "json", "--", prompt], env, relay.close
+
+
+WORKFLOW = Workflow(DATA / "workflows", workflow_agent, skill_paths, LOCK)
 
 
 class Terminal:
@@ -242,6 +289,8 @@ def start_terminal(body):
     profile = next((item for item in profiles() if item["id"] == body.get("profile")), None)
     if profile is None:
         raise RequestError("请先保存并选择一套环境")
+    if WORKFLOW.worker:
+        raise RequestError("请等待工作流完成后再启动交互式终端", 409)
     if ACTIVE and ACTIVE.process.poll() is None:
         raise RequestError("已有一个运行中的终端，请先结束当前会话", 409)
     settings = config()
@@ -259,20 +308,25 @@ def start_terminal(body):
         cwd = Path(profile["cpdPath"])
         if not cwd.is_dir():
             raise RequestError("CPD 项目目录已不可用")
+        stage = body.get("stage")
+        workflow_session = None
+        workflow_note = ""
+        if stage in STAGES:
+            _, folder, state = WORKFLOW.location(profile)
+            if folder:
+                workflow_session = state["stages"][stage].get("session")
+                workflow_note = "\n当前工作流节点目录：{}\n".format(folder / stage)
+                if stage == "word" and (folder / stage).is_dir():
+                    cwd = folder / stage
         (DATA / "workspace-context.md").write_text(
             "# CPD 工作区\n\nCPD 项目目录：{}\n\n测试项目目录：{}\n\n用户文档目录：{}\n"
             "\n请先阅读与任务相关的 skill，由用户确认业务命令和目标。\n".format(
-                profile["cpdPath"], profile["testPath"], DOCS), encoding="utf-8")
+                profile["cpdPath"], profile["testPath"], DOCS) + workflow_note, encoding="utf-8")
         relay = ModelGateRelay(settings)
-        env.update(CPD_MODELGATE_RELAY_TOKEN=relay.token,
-                   NO_PROXY="127.0.0.1,localhost," + env.get("NO_PROXY", ""),
-                   no_proxy="127.0.0.1,localhost," + env.get("no_proxy", ""),
-                   OPENCODE_CONFIG_CONTENT=json.dumps(opencode_config(settings, relay)),
-                   OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_MODELS_FETCH="true",
-                   OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
-        for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
-            env[key] = str(DATA / "opencode" / key.lower())
+        env.update(opencode_env(settings, relay, opencode_config(settings, relay)))
         args, label = [str(OPENCODE)], "OpenCode TUI"
+        if workflow_session:
+            args.extend(["--session", workflow_session])
     elif kind == "ssh":
         try:
             node = int(body.get("node"))
@@ -354,6 +408,60 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             return SESSIONS.get(cookies.get(LOGIN_COOKIE), 0) > time.time()
 
+    def workflow_request(self, path, method, parsed):
+        parts = path.split("/")[3:]
+        if not parts or not parts[0].isdigit():
+            raise RequestError("环境不存在", 404)
+        profile = next((item for item in profiles() if item["id"] == int(parts[0])), None)
+        if profile is None:
+            raise RequestError("环境不存在", 404)
+        route = parts[1:]
+        with LOCK:
+            if not route and method == "GET":
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["source"] and method == "PUT":
+                WORKFLOW.upload(profile, self.read_body(MAX_DOC))
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["reset"] and method == "POST":
+                self.read_body(65536)
+                WORKFLOW.restart(profile)
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["stop"] and method == "POST":
+                self.read_body(65536)
+                WORKFLOW.stop()
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["push"] and method == "POST":
+                return self.reply(200, WORKFLOW.push(profile, self.json_body()))
+            if len(route) == 2 and route[0] in STAGES and method == "POST":
+                stage, action = route
+                body = self.json_body()
+                if action == "settings":
+                    WORKFLOW.update(profile, stage, body)
+                    return self.reply(200, WORKFLOW.view(profile))
+                if action == "run":
+                    if ACTIVE and ACTIVE.process.poll() is None:
+                        raise RequestError("请先结束当前交互式终端", 409)
+                    WORKFLOW.start(profile, stage, automatic=body.get("automatic") is True,
+                                   responses=body.get("responses"))
+                    return self.reply(202, WORKFLOW.view(profile))
+            if len(route) == 3 and route[0] == "files" and method == "GET":
+                _, folder, _ = WORKFLOW.location(profile)
+                stage, name = route[1:]
+                if folder and stage in STAGES + ("input",) and name in artifacts(folder / stage):
+                    file = folder / stage / name
+                    if file.stat().st_size > MAX_ZIP:
+                        raise RequestError("产物超过下载大小限制", 413)
+                    preview = parse_qs(parsed.query).get("preview") == ["1"]
+                    suffix = file.suffix.lower()
+                    if preview and suffix in IMAGE_TYPES:
+                        return self.reply(200, file.read_bytes(), IMAGE_TYPES[suffix])
+                    if preview and suffix in TEXT_TYPES:
+                        payload = file.read_bytes()[-2 * 1024 * 1024:].decode("utf-8", "replace")
+                        return self.reply(200, {"text": payload})
+                    return self.reply(200, file.read_bytes(), "application/octet-stream",
+                                      {"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
+        raise RequestError("工作流接口或产物不存在", 404)
+
     def dispatch(self):
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
@@ -385,6 +493,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {}, headers={"Set-Cookie": cookie + ("; Secure" if TLS else "")})
         if not self.authenticated():
             raise RequestError("请先登录", 401)
+        if path.startswith("/api/workflow/"):
+            return self.workflow_request(path, method, parsed)
+        if path == "/api/skills" and method == "GET":
+            return self.reply(200, skill_catalog(ROOT / "skills", UPLOADED_SKILLS))
+        if path == "/api/skills" and method == "PUT":
+            with LOCK:
+                WORKFLOW.idle()
+                name = install_skill(self.read_body(MAX_DOC), UPLOADED_SKILLS)
+            return self.reply(201, {"name": name})
         if path == "/api/state" and method == "GET":
             settings = config()
             return self.reply(200, dict(profiles=profiles(), terminal=terminal_info(),
@@ -472,6 +589,16 @@ class Handler(BaseHTTPRequestHandler):
         except RequestError as error:
             self.close_connection = True
             self.reply(error.status, {"error": str(error)})
+        except WorkflowError as error:
+            self.close_connection = True
+            self.reply(400, {"error": str(error)})
+        except subprocess.CalledProcessError as error:
+            self.close_connection = True
+            message = (error.output or b"").decode("utf-8", "replace").strip()
+            self.reply(400, {"error": message[-1600:] or "Git 命令执行失败"})
+        except subprocess.TimeoutExpired:
+            self.close_connection = True
+            self.reply(408, {"error": "命令执行超时，请检查连接"})
         except (ValueError, TypeError, KeyError, sqlite3.InterfaceError):
             self.close_connection = True
             self.reply(400, {"error": "请求参数无效"})
@@ -525,6 +652,7 @@ def main():
     try:
         server.serve_forever()
     finally:
+        WORKFLOW.stop()
         if ACTIVE:
             ACTIVE.stop()
         server.server_close()
