@@ -62,7 +62,7 @@ const LABELS = {
   failed: '需处理',
 };
 const IMAGES = /\.(png|jpe?g|gif|webp)$/i;
-const TEXT = /\.(md|txt|puml|uml|mmd|log|json)$/i;
+const TEXT = /\.(md|txt|puml|uml|mmd|log|json|csv)$/i;
 
 export function Home({ navigate }) {
   return (
@@ -713,9 +713,10 @@ export function WorkflowPage({
                   {node.intermediate?.files || 0} 个文件 ·{' '}
                   {formatBytes(node.intermediate?.bytes || 0)}
                 </p>
+                {node.skill === 'wd2md' && jobState !== 'done' ? <p>WD2MD 转换完成后可清理。</p> : null}
               </div>
               <Button
-                disabled={busy || !node.intermediate?.files}
+                disabled={busy || !node.intermediate?.files || (node.skill === 'wd2md' && jobState !== 'done')}
                 onClick={() => {
                   if (
                     window.confirm(

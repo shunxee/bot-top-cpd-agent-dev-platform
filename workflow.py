@@ -13,12 +13,14 @@ from io import BytesIO
 from xml.etree import ElementTree as ET
 
 STAGES = ("word", "develop", "release")
-DEFAULT_SKILLS = ("sdfs2-to-markdown", "cpd-development", "package-deployment")
+WD2MD = "wd2md"
+DEFAULT_SKILLS = (WD2MD, "cpd-development", "package-deployment")
+BUILTIN_SKILLS = DEFAULT_SKILLS + ("sdfs2-to-markdown",)
 MAX_ZIP = 64 * 1024 * 1024
 SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".gif": "image/gif"}
-TEXT_TYPES = {".md", ".txt", ".puml", ".uml", ".mmd", ".log", ".json"}
+TEXT_TYPES = {".md", ".txt", ".puml", ".uml", ".mmd", ".log", ".json", ".csv"}
 
 
 class WorkflowError(ValueError):
@@ -74,7 +76,7 @@ def install_skill(data, directory):
                 raise WorkflowError("SKILL.md 的 YAML 头须提供有效的 name")
             name = match.group(1)
             target = directory / name
-            if target.exists() or name in DEFAULT_SKILLS:
+            if target.exists() or name in BUILTIN_SKILLS:
                 raise WorkflowError("技能名称已存在，请使用不同的 name")
             with tempfile.TemporaryDirectory(dir=str(directory)) as staging:
                 extracted = Path(staging) / name

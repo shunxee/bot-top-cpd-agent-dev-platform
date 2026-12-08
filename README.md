@@ -28,7 +28,7 @@ cd bot_and_top_cpd_agent_develop_platform
 
 1. 在模型设置输入内部 ModelGate API Key。StarMind 默认地址为 `http://models.sicarrier.com/v1`，可选 GLM5.3-Flash、deepseek、any。三个模型均配置 256000 上下文、8192 输出上限、文本与图像输入以及 off、low、medium、high 推理变体，实际支持的变体由内部服务决定。
 2. 保存至少一套环境。每套包括一台上位机、1–10 台下位机以及上位机的 CPD 和测试项目绝对路径。可以保存并切换多套环境。
-3. 为本机上位机启动 OpenCode 时，TUI 在 CPD 项目目录打开。测试目录及 docs 目录作为工作区指令传入，下方三项业务技能通过 OpenCode skills 路径加载。OpenCode 编辑、Shell 命令和额外目录访问使用审批配置。
+3. 为本机上位机启动 OpenCode 时，TUI 在 CPD 项目目录打开。测试目录及 docs 目录作为工作区指令传入，下方业务技能通过 OpenCode skills 路径加载。OpenCode 编辑、Shell 命令和额外目录访问使用审批配置。
 4. 在环境配置页点击目标的 SSH 按钮，即可通过 Windows 浏览器使用部署机发起的 SSH 终端。平台遵循部署用户的 OpenSSH 配置，并要求目标主机的可信主机密钥已记录在部署用户的 known_hosts。SSH 使用部署用户可用的密钥，或由用户在终端输入密码。远端上位机可在 SSH 终端手动访问项目和运行命令。内置 OpenCode 进程运行在部署机，需要其能够直接读取项目目录。如需对远端项目使用内置 TUI，可按公司提供的方式挂载 CPD 和测试目录到部署机，然后使用挂载路径建立本机工作环境。
 5. 在项目文档页上传文件到 docs 目录。支持每个文件最多 20 MiB。用户可从工作台下载已上传的文档。
 
@@ -38,7 +38,7 @@ cd bot_and_top_cpd_agent_develop_platform
 
 - `web/` 为 React 工作台、响应式样式和 xterm.js 前端。
 - `server.py` 为 Python/SQLite API 及 PTY 管理，`modelgate.py` 为流式转发和重试。
-- `skills/` 包含 SDFS2 软件设计文档转 Markdown、CPD 开发、出包部署三项技能。
+- `skills/` 包含 WD2MD、SDFS2 软件设计文档转 Markdown、CPD 开发与出包部署技能。
 - `docs/` 用于本地用户文件，业务仓库及业务命令由现场配置提供。
 
 有网络的构建机使用 Node.js 20.19+ 或 22.12+，运行 `./scripts/package-offline.sh /绝对路径/交付包名.tar.gz`。脚本构建 React、获取固定版本的 OpenCode Linux x64 并生成校验文件。生成包时不纳入已上传的文档、SQLite 或业务代码。

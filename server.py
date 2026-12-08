@@ -147,7 +147,7 @@ def opencode_config(settings, relay):
 
 
 def skill_paths():
-    return {file.parent.name: file for root in (ROOT / "skills", UPLOADED_SKILLS)
+    return {file.parent.name: file for root in (UPLOADED_SKILLS, ROOT / "skills")
             for file in root.glob("*/SKILL.md") if file.is_file()}
 
 
