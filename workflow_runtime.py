@@ -1,10 +1,13 @@
 """Run the workflow through OpenCode and explicit project pipeline commands."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
+import tempfile
 import subprocess
 import threading
 import time
@@ -46,6 +49,10 @@ class Workflow:
             node["files"] = artifacts(folder / stage) if folder else []
         state["source"] = bool(folder and (folder / "input" / "source.docx").is_file())
         state["sourceFiles"] = artifacts(folder / "input") if folder else []
+        state["runId"] = folder.name if folder else None
+        word = state["stages"]["word"]
+        word["pdfReady"] = bool(folder and (folder / "input" / "source.pdf").is_file())
+        word["intermediate"] = self.intermediate(folder) if folder else {"bytes": 0, "files": 0}
         state["busy"] = bool(self.worker)
         return state
 
@@ -104,6 +111,93 @@ class Workflow:
             reset_stage(folder / "word")
         self.store(folder, state)
 
+    @staticmethod
+    def intermediate(folder):
+        root = folder / "word" / "intermediate"
+        result = {"bytes": 0, "files": 0}
+        if root.is_symlink():
+            return result
+        for directory, _, names in os.walk(str(root), followlinks=False):
+            for name in names:
+                path = Path(directory) / name
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        result["bytes"] += path.stat().st_size
+                        result["files"] += 1
+                except FileNotFoundError:
+                    pass
+        return result
+
+    def clear_intermediate(self, profile):
+        self.idle()
+        _, folder, _ = self.location(profile)
+        if folder:
+            path = folder / "word" / "intermediate"
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir() and not path.parent.is_symlink():
+                shutil.rmtree(str(path))
+
+    @staticmethod
+    def put_pdf(folder, blob):
+        if not blob.startswith(b"%PDF-") or b"%%EOF" not in blob[-2048:]:
+            raise WorkflowError("请选择有效的 PDF 文件")
+        path = folder / "input" / "source.pdf"
+        temp = path.with_suffix(".tmp")
+        temp.write_bytes(blob)
+        os.replace(str(temp), str(path))
+
+    def upload_pdf(self, profile, blob):
+        self.idle()
+        _, folder, state = self.location(profile)
+        if not folder or not (folder / "input" / "source.docx").is_file():
+            raise WorkflowError("请先上传 Word")
+        if state.get("wordReview"):
+            raise WorkflowError("比对已确认，不能替换原文 PDF")
+        self.put_pdf(folder, blob)
+        state["stages"]["word"].pop("pdfError", None)
+        self.store(folder, state)
+
+    def convert_pdf(self, folder):
+        executable = shutil.which("libreoffice") or shutil.which("soffice")
+        if not executable:
+            raise WorkflowError("部署机缺少 LibreOffice。可在 Windows 将该 Word 另存为 PDF 后上传。")
+        source = folder / "input" / "source.docx"
+        intermediate = folder / "word" / "intermediate"
+        intermediate.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(intermediate)) as temporary:
+            staging = Path(temporary)
+            args = [executable, "-env:UserInstallation=" + (staging / "lo-profile").as_uri(),
+                    "--headless", "--convert-to", "pdf", "--outdir", str(staging), str(source)]
+            with (intermediate / "pdf-conversion.log").open("wb") as log:
+                self.run_command(args, staging, os.environ.copy(), log, 180)
+            result = staging / "source.pdf"
+            if not result.is_file() or result.stat().st_size > 64 * 1024 * 1024:
+                raise WorkflowError("未生成可预览的 PDF，或文件超过 64 MiB")
+            self.put_pdf(folder, result.read_bytes())
+
+    def review(self, profile, notes):
+        self.idle()
+        _, folder, state = self.location(profile)
+        if not folder or state["stages"]["word"]["status"] != "done":
+            raise WorkflowError("请先完成 Word 转 Markdown")
+        if state.get("wordReview"):
+            return
+        if not isinstance(notes, str) or len(notes) > 4000:
+            raise WorkflowError("比对备注不能超过 4000 字")
+        source = folder / "input" / "source.pdf"
+        draft = folder / "word" / "requirements.md"
+        if not source.is_file() or not draft.is_file() or draft.is_symlink():
+            raise WorkflowError("比对需要原文 PDF 和生成的 Markdown")
+        text = draft.read_bytes()
+        if len(text) > 2 * 1024 * 1024:
+            raise WorkflowError("Markdown 超过 2 MiB 比对限制")
+        confirmed = folder / "word" / "reviewed-requirements.md"
+        with confirmed.open("wb") as file:
+            file.write(text)
+        state["wordReview"] = {"notes": notes.strip(), "sha256": hashlib.sha256(text).hexdigest()}
+        self.store(folder, state)
+
     def restart(self, profile):
         self.idle()
         root, _, _ = self.location(profile)
@@ -121,6 +215,8 @@ class Workflow:
             raise WorkflowError("请先完成前置节点")
         if not (folder / "input" / "source.docx").is_file():
             raise WorkflowError("请先上传 Word .docx")
+        if stage == "develop" and not state.get("wordReview"):
+            raise WorkflowError("请先完成 PDF 与 Markdown 比对并确认")
         automatic = automatic or (node["status"] == "question" and node.get("automatic", False))
         if stage == "release" or automatic:
             validated_pipeline(state["stages"]["release"].get("pipeline"))
@@ -157,7 +253,7 @@ class Workflow:
                     self.check_cancel()
                     node["status"] = "question" if node["questions"] else "done"
                     self.store(folder, state)
-                if node["questions"] or not automatic:
+                if current == "word" or node["questions"] or not automatic:
                     break
         except Exception as error:
             with self.lock:
@@ -230,17 +326,30 @@ class Workflow:
         question_file = output / "questions.json"
         if question_file.exists():
             question_file.unlink()
+        intermediate = output / "intermediate"
+        if stage == "word":
+            intermediate.mkdir(exist_ok=True)
+        confirmed = folder / "word" / "reviewed-requirements.md"
+        review = state.get("wordReview", {})
+        if stage == "develop" and (not confirmed.is_file() or confirmed.is_symlink()
+                or hashlib.sha256(confirmed.read_bytes()).hexdigest() != review.get("sha256")):
+            raise WorkflowError("确认的 Markdown 已变化，请核对工作流文件")
         context = dict(stage=stage, skill=str(self.skill_paths()[node["skill"]]),
                        output=str(output), word_input=str(folder / "input"),
-                       confirmed_requirements=str(folder / "word" / "requirements.md"),
+                       confirmed_requirements=str(confirmed),
+                       reviewer_notes=review.get("notes", ""),
+                       source_docx=str(folder / "input" / "source.docx"),
+                       source_pdf=str(folder / "input" / "source.pdf"),
+                       intermediate=str(intermediate),
                        cpd=str(cpd), tests=str(tests), instructions=node["prompt"],
                        answers=node["answers"], topology=dict(upper=profile["upper"], lowers=profile["lowers"]),
                        pipeline=node.get("pipeline"))
         brief = {
             "word": ("读取 source.docx、source.txt 和原始流程图片。按技能生成 requirements.md，"
                      "将可识别的流程图转成独立 .puml（PlantUML），并在 Markdown 说明图的来源。"
-                     "无法识别的流程和缺失需求必须询问用户。把输出写入指定 output。"),
-            "develop": ("基于 requirements.md 和已回答的问题，在现有 CPD 工作区按技能开发。"
+                     "无法识别的流程和缺失需求必须询问用户。最终的 requirements.md、UML 和成品图写入 output 顶层；"
+                     "抽取、OCR、脚本临时文件、日志缓存和其他非交付文件必须放到 intermediate。不要修改输入文件。"),
+            "develop": ("基于 confirmed_requirements 指定的已确认文档、reviewer_notes 和已回答的问题，在现有 CPD 工作区按技能开发。"
                         "不要提交或推送。完成后在 output 写 development.md，说明改动与验证。"),
             "release": ("根据所选技能、流水线及用户执行计划生成 release-plan.md 到 output。"
                         "本节点由平台执行已配置的出包、部署、IT 命令。你只准备计划，不运行部署、测试或 Git 推送。"),
@@ -278,6 +387,14 @@ class Workflow:
                              "release": "release-plan.md"}[stage]
         if not expected.is_file() or expected.is_symlink() or not expected.stat().st_size:
             raise WorkflowError("Agent 未生成 {}，请检查日志和技能配置".format(expected.name))
+        if stage == "word":
+            if not (folder / "input" / "source.pdf").is_file():
+                try:
+                    self.convert_pdf(folder)
+                except (WorkflowError, OSError) as error:
+                    self.check_cancel()
+                    node["pdfError"] = str(error)
+            return
         if stage != "release":
             return
         before, _, _ = code_snapshot(cpd, state["baseline"])

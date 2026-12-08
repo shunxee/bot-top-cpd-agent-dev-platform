@@ -422,6 +422,18 @@ class Handler(BaseHTTPRequestHandler):
             if route == ["source"] and method == "PUT":
                 WORKFLOW.upload(profile, self.read_body(MAX_DOC))
                 return self.reply(200, WORKFLOW.view(profile))
+            if route == ["word", "pdf"] and method == "PUT":
+                WORKFLOW.upload_pdf(profile, self.read_body(MAX_ZIP))
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["word", "review"] and method == "POST":
+                WORKFLOW.review(profile, self.json_body().get("notes", ""))
+                return self.reply(200, WORKFLOW.view(profile))
+            if route == ["word", "clear-intermediate"] and method == "POST":
+                self.read_body(65536)
+                if ACTIVE and ACTIVE.process.poll() is None:
+                    raise RequestError("请先结束交互式终端", 409)
+                WORKFLOW.clear_intermediate(profile)
+                return self.reply(200, WORKFLOW.view(profile))
             if route == ["reset"] and method == "POST":
                 self.read_body(65536)
                 WORKFLOW.restart(profile)
@@ -455,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                     suffix = file.suffix.lower()
                     if preview and suffix in IMAGE_TYPES:
                         return self.reply(200, file.read_bytes(), IMAGE_TYPES[suffix])
+                    if preview and stage == "input" and name == "source.pdf":
+                        return self.reply(200, file.read_bytes(), "application/pdf")
                     if preview and suffix in TEXT_TYPES:
                         payload = file.read_bytes()[-2 * 1024 * 1024:].decode("utf-8", "replace")
                         return self.reply(200, {"text": payload})
@@ -471,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
             file = (base / (path.lstrip("/") or "index.html")).resolve()
             if base not in file.parents or not file.is_file():
                 raise RequestError("页面不存在", 404)
-            media = "text/javascript" if file.suffix == ".js" else mimetypes.guess_type(str(file))[0]
+            media = "text/javascript" if file.suffix in (".js", ".mjs") else mimetypes.guess_type(str(file))[0]
             return self.reply(200, file.read_bytes(), media or "application/octet-stream")
         if method != "GET":
             origin = self.headers.get("Origin")

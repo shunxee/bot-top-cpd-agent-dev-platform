@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useId, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useState,
+} from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -20,6 +27,8 @@ import {
 import { api } from './api';
 import { TerminalPanel } from './dashboard';
 import { Button, Heading } from './ui';
+
+const WordComparison = lazy(() => import('./WordComparison'));
 
 export const STAGES = [
   {
@@ -398,6 +407,12 @@ function NodeSettings({ node, stage, skills, busy, save, run }) {
   );
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MiB';
+}
+
 export function WorkflowPage({
   page,
   profile,
@@ -470,11 +485,18 @@ export function WorkflowPage({
       (item) => workflow?.stages[item.id].status === 'done',
     );
   const jobState = stage && node?.status;
+  const review = workflow?.wordReview;
+  const readyForReview =
+    page === 'word' && jobState === 'done' && node.pdfReady;
+  const needsReview = workflow?.stages.word.status === 'done' && !review;
+  const reviewPending =
+    needsReview && workflow?.stages.develop.status !== 'done';
   const logName =
     node?.files?.find((name) => name === 'pipeline.log') ||
     node?.files?.find((name) => name === 'agent.log');
   const log = logName ? base + '/files/' + stage.id + '/' + logName : null;
-  const canRun = eligible && hasKey && !busy;
+  const canRun =
+    eligible && hasKey && !busy && (page !== 'develop' || !reviewPending);
   const save = (body, immediately) =>
     action(async () => {
       if (body.pipeline !== undefined) {
@@ -562,6 +584,10 @@ export function WorkflowPage({
             <Button onClick={() => action(() => post('stop'))}>
               <Square size={15} />
               停止运行
+            </Button>
+          ) : reviewPending ? (
+            <Button kind="primary" onClick={() => navigate('word')}>
+              核对 PDF 与 Markdown <ArrowRight size={15} />
             </Button>
           ) : next ? (
             <div className="flow-actions">
@@ -679,7 +705,84 @@ export function WorkflowPage({
               save={save}
             />
           ) : null}
-          {jobState === 'done' && page !== 'release' ? (
+          {page === 'word' && workflow.source ? (
+            <section className="flow-section intermediate-panel">
+              <div>
+                <h2>中间产物</h2>
+                <p>
+                  {node.intermediate?.files || 0} 个文件 ·{' '}
+                  {formatBytes(node.intermediate?.bytes || 0)}
+                </p>
+              </div>
+              <Button
+                disabled={busy || !node.intermediate?.files}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      '删除本次转换的中间产物？原文、比对文件和交付产物会保留。',
+                    )
+                  ) {
+                    action(() => post('word/clear-intermediate'));
+                  }
+                }}
+              >
+                删除中间产物
+              </Button>
+            </section>
+          ) : null}
+          {page === 'word' && jobState === 'done' && !node.pdfReady ? (
+            <section className="flow-section">
+              <h2>原文 PDF</h2>
+              <p>
+                {node.pdfError ||
+                  '缺少原文 PDF。请将本次上传的 Word 导出为 PDF 后上传。'}
+              </p>
+              <label className="upload-tile">
+                上传该 Word 的 PDF
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  disabled={busy}
+                  onChange={(event) => {
+                    const file = event.target.files[0];
+                    event.target.value = '';
+                    if (file)
+                      action(async () =>
+                        setWorkflow(
+                          await api(base + '/word/pdf', {
+                            method: 'PUT',
+                            raw: true,
+                            body: file,
+                          }),
+                        ),
+                      );
+                  }}
+                />
+              </label>
+            </section>
+          ) : null}
+          {readyForReview ? (
+            <Suspense fallback={<p role="status">正在打开比对…</p>}>
+              <WordComparison
+                base={base}
+                digest={workflow.runId}
+                confirmed={review}
+                busy={busy}
+                onConfirm={(notes) =>
+                  action(() => post('word/review', { notes }))
+                }
+              />
+            </Suspense>
+          ) : null}
+          {page === 'develop' && reviewPending ? (
+            <section className="flow-section">
+              <p>先对照原文 PDF 与生成的 Markdown，确认后才能开始开发。</p>
+              <Button onClick={() => navigate('word')}>返回 Word 比对</Button>
+            </section>
+          ) : null}
+          {jobState === 'done' &&
+          page !== 'release' &&
+          (page !== 'word' || Boolean(review)) ? (
             <div className="flow-actions stage-next">
               <Button
                 kind="primary"

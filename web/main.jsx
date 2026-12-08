@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Activity, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Check,
@@ -54,6 +54,9 @@ function App() {
   const [state, setState] = useState(initialState);
   const [authenticated, setAuthenticated] = useState(false);
   const [page, setPage] = useState(pageFromHash);
+  const [visited, setVisited] = useState(() => [page]);
+  const activePages = visited.includes(page) ? visited : [...visited, page];
+  if (activePages !== visited) setVisited(activePages);
   const syncPage = useEffectEvent(() => setPage(pageFromHash()));
   useEffect(() => {
     const onHash = () => syncPage();
@@ -286,66 +289,85 @@ function App() {
             </button>
           </div>
         </header>
-        <main id="workspace-main" className="main-content" key={page}>
-          {page === 'home' ? <Home navigate={navigate} /> : null}
-          {page === 'workspace' || STAGES.some((stage) => stage.id === page) ? (
-            <WorkflowPage
-              key={profile?.id || 'no-profile'}
-              page={page}
-              profile={profile}
-              authenticated={authenticated}
-              hasKey={state.hasKey}
-              protect={protectedAction}
-              navigate={navigate}
-              notify={notify}
-              terminalProps={{
-                session: state.terminal,
-                hasKey: state.hasKey,
-                profile,
-                start: () => protectedAction(startAfterLogin),
-                stop,
-                onExit,
-                notify,
-              }}
-            />
+        <main id="workspace-main" className="main-content">
+          {activePages.includes('home') ? (
+            <Activity mode={page === 'home' ? 'visible' : 'hidden'}>
+              <Home navigate={navigate} />
+            </Activity>
           ) : null}
-          {page === 'profiles' ? (
-            <ProfilesPage
-              profiles={state.profiles}
-              profile={profile}
-              editProfile={openProfile}
-              connect={(item, node) =>
-                state.hasKey ? launch('ssh', item, node) : openModel()
-              }
-              openWorkspace={(id) => {
-                setSelected(id);
-                navigate('workspace');
-              }}
-            />
-          ) : null}
-          {page === 'docs' ? (
-            <DocsPage
-              authenticated={authenticated}
-              protectedAction={protectedAction}
-              notify={notify}
-            />
-          ) : null}
-          {page === 'skills' ? (
-            <>
-              <Heading
-                title="技能库"
-                text="OpenCode 从 skills 目录加载开发工作流。"
+          {activePages
+            .filter(
+              (id) =>
+                id === 'workspace' || STAGES.some((stage) => stage.id === id),
+            )
+            .map((id) => (
+              <Activity key={id} mode={page === id ? 'visible' : 'hidden'}>
+                <WorkflowPage
+                  key={profile?.id || 'no-profile'}
+                  page={id}
+                  profile={profile}
+                  authenticated={authenticated}
+                  hasKey={state.hasKey}
+                  protect={protectedAction}
+                  navigate={navigate}
+                  notify={notify}
+                  terminalProps={{
+                    session: state.terminal,
+                    hasKey: state.hasKey,
+                    profile,
+                    start: () => protectedAction(startAfterLogin),
+                    stop,
+                    onExit,
+                    notify,
+                  }}
+                />
+              </Activity>
+            ))}
+          {activePages.includes('profiles') ? (
+            <Activity mode={page === 'profiles' ? 'visible' : 'hidden'}>
+              <ProfilesPage
+                profiles={state.profiles}
+                profile={profile}
+                editProfile={openProfile}
+                connect={(item, node) =>
+                  state.hasKey ? launch('ssh', item, node) : openModel()
+                }
+                openWorkspace={(id) => {
+                  setSelected(id);
+                  navigate('workspace');
+                }}
               />
-              <SkillCards open={(skill) => open({ type: 'skill', skill })} />
-              <SkillUpload
+            </Activity>
+          ) : null}
+          {activePages.includes('docs') ? (
+            <Activity mode={page === 'docs' ? 'visible' : 'hidden'}>
+              <DocsPage
                 authenticated={authenticated}
-                protect={protectedAction}
+                protectedAction={protectedAction}
                 notify={notify}
               />
-            </>
+            </Activity>
           ) : null}
-          {page === 'model' ? (
-            <ModelPage state={state} openModel={openModel} />
+          {activePages.includes('skills') ? (
+            <Activity mode={page === 'skills' ? 'visible' : 'hidden'}>
+              <>
+                <Heading
+                  title="技能库"
+                  text="OpenCode 从 skills 目录加载开发工作流。"
+                />
+                <SkillCards open={(skill) => open({ type: 'skill', skill })} />
+                <SkillUpload
+                  authenticated={authenticated}
+                  protect={protectedAction}
+                  notify={notify}
+                />
+              </>
+            </Activity>
+          ) : null}
+          {activePages.includes('model') ? (
+            <Activity mode={page === 'model' ? 'visible' : 'hidden'}>
+              <ModelPage state={state} openModel={openModel} />
+            </Activity>
           ) : null}
           <footer className="main-footer">
             <span>装备业务一部/软件工程部/BOT&amp;TOP软件开发部 版权所有</span>

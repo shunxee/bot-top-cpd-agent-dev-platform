@@ -319,3 +319,22 @@ body { min-height: 100vh; }
   .toast { max-width: calc(100vw - 36px); min-width: 0; }
   .toast button { flex: none; }
 }
+.intermediate-panel,.review-toolbar,.review-pane-title { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+.review-panes { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; margin-top:15px; }
+.review-pane-title { min-height:51px; padding:6px 10px; border:1px solid var(--border); border-radius:7px 7px 0 0; }
+.review-pane-title strong { font-size:13px; }
+.review-scroll { height:clamp(340px,58vh,730px); overflow:auto; overscroll-behavior:contain; border:1px solid var(--border); border-top:0; padding:12px; }
+.pdf-scroll { background:#eee; }
+.pdf-page { margin:0 auto 12px; background:#fff; box-shadow:0 2px 6px #0002; }
+.pdf-page canvas { display:block; width:100%; height:100%; }
+.markdown-review { font-size:14px; line-height:1.7; overflow-wrap:anywhere; }
+.markdown-review :is(h1,h2,h3) { margin:1em 0 .35em; display:block; }
+.markdown-review pre { white-space:pre-wrap; margin:0; }
+.review-mode { display:inline-flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+.review-mode button { border:0; background:white; color:#333; min-height:36px; padding:0 10px; }
+.review-mode button[aria-pressed=true] { color:white; background:#222; }
+.review-submit,.review-confirmed { margin-top:16px; }
+@media(max-width:720px) { .review-panes { grid-template-columns:1fr; } .review-scroll { height:420px; } }
+.markdown-review table { border-collapse:collapse; width:100%; }
+.markdown-review :is(th,td) { padding:7px; border:1px solid var(--border); text-align:left; }
+.markdown-review th { background:#f3f3f3; }
