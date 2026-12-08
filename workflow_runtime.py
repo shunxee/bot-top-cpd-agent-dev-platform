@@ -14,7 +14,7 @@ import threading
 import time
 import zipfile
 
-from workflow import (STAGES, DEFAULT_SKILLS, WD2MD, WorkflowError, artifacts, code_snapshot,
+from workflow import (STAGES, DEFAULT_SKILLS, IMAGE_TYPES, WD2MD, WorkflowError, artifacts, code_snapshot,
                       export_code, git, head, import_word, load, questions, reset_stage,
                       save, validated_pipeline)
 
@@ -114,6 +114,8 @@ class Workflow:
         skill = body.get("skill")
         if not isinstance(skill, str) or skill not in self.skill_paths():
             raise WorkflowError("请选择有效的技能")
+        if stage == "word" and skill != WD2MD:
+            raise WorkflowError("Word 转 Markdown 节点固定使用 WD2MD")
         prompt = body.get("prompt", "")
         if not isinstance(prompt, str) or len(prompt) > 24000:
             raise WorkflowError("任务或计划说明过长")
@@ -258,6 +260,10 @@ class Workflow:
         node = state["stages"][stage]
         if node["status"] == "done":
             raise WorkflowError("此节点已经完成")
+        if stage == "word" and node["skill"] != WD2MD:
+            raise WorkflowError("请保存 WD2MD 节点配置后再运行")
+        if node["skill"] not in self.skill_paths():
+            raise WorkflowError("当前技能已删除，请选择其他技能并保存配置")
         if any(state["stages"][previous]["status"] != "done" for previous in STAGES[:STAGES.index(stage)]):
             raise WorkflowError("请先完成前置节点")
         if not (folder / "input" / "source.docx").is_file():
@@ -535,8 +541,12 @@ class Workflow:
             (output / "requirements.md").write_bytes(archive.read("document.md"))
             for name in archive.namelist():
                 path = Path(name)
-                if len(path.parts) == 2 and path.parts[0] == "diagrams" and path.suffix == ".puml":
+                if len(path.parts) != 2:
+                    continue
+                if path.parts[0] == "diagrams" and path.suffix == ".puml":
                     (output / path.name).write_bytes(archive.read(name))
+                elif path.parts[0] in ("assets", "diagrams") and path.suffix.lower() in IMAGE_TYPES:
+                    (output / ("wd2md-" + path.name)).write_bytes(archive.read(name))
 
     def push(self, profile, body):
         self.idle()

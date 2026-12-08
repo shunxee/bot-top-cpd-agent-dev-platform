@@ -1,4 +1,11 @@
-import { Activity, useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  Activity,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Check,
@@ -16,10 +23,9 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { ModelForm, ProfileForm } from './configuration';
-import { SkillCards } from './dashboard';
 import { Home, WorkflowPage, SkillUpload, STAGES } from './workflow';
 import { DocsPage, ModelPage, ProfilesPage } from './pages';
-import { Button, Field, Heading, IconTile, Modal } from './ui';
+import { Button, Field, Heading, IconTile, Modal, Select } from './ui';
 import './styles.css';
 
 const MODEL_URL = 'http://models.sicarrier.com/v1';
@@ -48,6 +54,74 @@ const availablePages = [
 function pageFromHash() {
   const candidate = window.location.hash.slice(1);
   return availablePages.includes(candidate) ? candidate : 'home';
+}
+
+function WorkspaceNavigation({ active, current, navigate }) {
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const trigger = useRef(null);
+  const go = (page) => {
+    setOpen(false);
+    navigate(page);
+  };
+  return (
+    <div
+      className="workspace-navigation"
+      data-active={active}
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'mouse') setOpen(true);
+      }}
+      onPointerLeave={(event) => {
+        if (
+          event.pointerType === 'mouse' &&
+          !event.currentTarget.contains(document.activeElement)
+        )
+          setOpen(false);
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        className={active ? 'nav-item active' : 'nav-item'}
+        aria-current={current === 'workspace' ? 'page' : undefined}
+        onClick={() => go('workspace')}
+      >
+        <LayoutDashboard size={16} />
+        开发工作台
+      </button>
+      <button
+        ref={trigger}
+        className="workspace-menu-trigger"
+        aria-label="工作台节点"
+        aria-expanded={open}
+        aria-controls={menuId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronDown size={13} />
+      </button>
+      <div id={menuId} className="workspace-menu" hidden={!open}>
+        {STAGES.map(({ id, name, icon: Icon }) => (
+          <button
+            key={id}
+            className="workspace-menu-item"
+            type="button"
+            aria-current={current === id ? 'page' : undefined}
+            onClick={() => go(id)}
+          >
+            <Icon size={16} />
+            {name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function App() {
@@ -208,7 +282,7 @@ function App() {
                 <TerminalIcon size={21} strokeWidth={2.2} />
               </span>
               <strong>
-                CPD Agent <span>Dev Platform</span>
+                CPD Dev <span>Agent Platform</span>
               </strong>
             </button>
             <nav
@@ -216,43 +290,41 @@ function App() {
               className={mobileOpen ? 'mobile-open' : ''}
               aria-label="工作区导航"
             >
-              {NAV.map(([id, label, Icon]) => (
-                <button
-                  key={id}
-                  className={
-                    page === id ||
-                    (id === 'workspace' &&
-                      STAGES.some((stage) => stage.id === page))
-                      ? 'nav-item active'
-                      : 'nav-item'
-                  }
-                  aria-current={page === id ? 'page' : undefined}
-                  onClick={() => navigate(id)}
-                >
-                  <Icon size={16} />
-                  {label}
-                </button>
-              ))}
+              {NAV.map(([id, label, Icon]) =>
+                id === 'workspace' ? (
+                  <WorkspaceNavigation
+                    key={id}
+                    active={
+                      page === id || STAGES.some((stage) => stage.id === page)
+                    }
+                    current={page}
+                    navigate={navigate}
+                  />
+                ) : (
+                  <button
+                    key={id}
+                    className={page === id ? 'nav-item active' : 'nav-item'}
+                    aria-current={page === id ? 'page' : undefined}
+                    onClick={() => navigate(id)}
+                  >
+                    <Icon size={16} />
+                    {label}
+                  </button>
+                ),
+              )}
             </nav>
             <div className="top-actions">
               {state.profiles.length > 0 ? (
-                <label className="profile-selector">
-                  <Network size={15} />
-                  <select
-                    aria-label="当前环境"
-                    value={profile?.id || ''}
-                    onChange={(event) =>
-                      setSelected(Number(event.target.value))
-                    }
-                  >
-                    {state.profiles.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown size={13} />
-                </label>
+                <Select
+                  label="当前环境"
+                  value={String(profile.id)}
+                  icon={Network}
+                  onValueChange={(value) => setSelected(Number(value))}
+                  items={state.profiles.map((item) => ({
+                    value: String(item.id),
+                    text: item.name,
+                  }))}
+                />
               ) : (
                 <Button onClick={() => navigate('profiles')}>
                   <Network size={15} />
@@ -329,6 +401,17 @@ function App() {
                 profiles={state.profiles}
                 profile={profile}
                 editProfile={openProfile}
+                deleteProfile={async (item) => {
+                  await api('profiles/' + item.id, { method: 'DELETE' });
+                  setState((previous) => ({
+                    ...previous,
+                    profiles: previous.profiles.filter(
+                      (value) => value.id !== item.id,
+                    ),
+                  }));
+                  if (selected === item.id) setSelected(null);
+                  notify('环境配置已删除');
+                }}
                 connect={(item, node) =>
                   state.hasKey ? launch('ssh', item, node) : openModel()
                 }
@@ -355,8 +438,8 @@ function App() {
                   title="技能库"
                   text="OpenCode 从 skills 目录加载开发工作流。"
                 />
-                <SkillCards open={(skill) => open({ type: 'skill', skill })} />
                 <SkillUpload
+                  openSkill={(skill) => open({ type: 'skill', skill })}
                   authenticated={authenticated}
                   protect={protectedAction}
                   notify={notify}
@@ -369,11 +452,10 @@ function App() {
               <ModelPage state={state} openModel={openModel} />
             </Activity>
           ) : null}
-          <footer className="main-footer">
-            <span>装备业务一部/软件工程部/BOT&amp;TOP软件开发部 版权所有</span>
-            <span>SLES 15 SP7</span>
-          </footer>
         </main>
+        <footer className="main-footer">
+          © 装备业务一部/软件工程部/BOT&amp;TOP软件开发部 版权所有
+        </footer>
       </div>
       {notice && (
         <div className="toast" role="status">

@@ -13,12 +13,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from './api';
-import { Button, Heading, IconTile, Status } from './ui';
+import { Button, DeleteButton, Heading, IconTile, Status } from './ui';
 
 export function ProfilesPage({
   profiles,
   profile,
   editProfile,
+  deleteProfile,
   connect,
   openWorkspace,
 }) {
@@ -52,7 +53,14 @@ export function ProfilesPage({
                   <Network size={19} />
                   <h2>{item.name}</h2>
                 </div>
-                <Button onClick={() => editProfile(item)}>编辑</Button>
+                <div className="flow-actions">
+                  <Button onClick={() => editProfile(item)}>编辑</Button>
+                  <DeleteButton
+                    label={'删除环境配置：' + item.name}
+                    detail="删除后将从环境列表移除。项目目录和历史工作流文件会保留。"
+                    onDelete={() => deleteProfile(item)}
+                  />
+                </div>
               </div>
               <div className="profile-body">
                 {[item.upper, ...item.lowers].map((host, index) => (
@@ -204,6 +212,20 @@ export function DocsPage({ authenticated, protectedAction, notify }) {
                 <ArrowDownToLine size={15} />
                 下载
               </a>
+              <DeleteButton
+                label={'删除文档：' + file.name}
+                detail="此操作会删除文档库中的文件。"
+                disabled={busy}
+                onDelete={async () => {
+                  await api('docs/' + encodeURIComponent(file.name), {
+                    method: 'DELETE',
+                  });
+                  setDocs((current) =>
+                    current.filter((item) => item.name !== file.name),
+                  );
+                  notify('文档已删除');
+                }}
+              />
             </div>
           ))}
         </section>

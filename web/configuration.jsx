@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Cpu, Plus, X } from 'lucide-react';
-import { Button, Field, IconTile, Status } from './ui';
+import { Button, Field, IconTile, Select, Status } from './ui';
 
 const blankHost = (name = '') => ({
   name,
@@ -47,14 +47,15 @@ export function ModelForm({ state, onSave, close }) {
       />
       <label className="field">
         <span>默认模型</span>
-        <select
+        <Select
+          label="默认模型"
           value={model}
-          onChange={(event) => setModel(event.target.value)}
-        >
-          {['GLM5.3-Flash', 'deepseek', 'any'].map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
+          onValueChange={setModel}
+          items={['GLM5.3-Flash', 'deepseek', 'any'].map((value) => ({
+            value,
+            text: value,
+          }))}
+        />
       </label>
       <Field
         label="ModelGate API Key"

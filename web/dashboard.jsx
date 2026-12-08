@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useId } from 'react';
 import {
   ArrowUpRight,
   Box,
@@ -8,7 +8,7 @@ import {
   Square,
   Terminal as TerminalIcon,
 } from 'lucide-react';
-import { Button, IconTile, Status } from './ui';
+import { Button, DeleteButton, IconTile, Status } from './ui';
 
 const TerminalView = lazy(() => import('./TerminalView'));
 const terminalFallback = (
@@ -65,15 +65,13 @@ export function TerminalPanel({
   notify,
 }) {
   const ready = Boolean(profile && hasKey);
+  const titleId = useId();
   return (
-    <section
-      className="terminal-panel app-frame"
-      aria-labelledby="terminal-title"
-    >
+    <section className="terminal-panel app-frame" aria-labelledby={titleId}>
       <div className="terminal-top">
         <div>
           <TerminalIcon size={17} />
-          <h2 id="terminal-title">
+          <h2 id={titleId}>
             {session?.kind === 'ssh' ? session.label : 'OpenCode 终端'}
           </h2>
         </div>
@@ -91,9 +89,8 @@ export function TerminalPanel({
         </Suspense>
       ) : (
         <div className="terminal-empty" data-enter>
-          <div className="terminal-command">
-            <span>$</span> opencode
-            <i aria-hidden="true" />
+          <div className="terminal-idle-label">
+            <TerminalIcon size={16} /> 等待启动会话
           </div>
           <p>
             {ready
@@ -126,21 +123,31 @@ export function TerminalPanel({
   );
 }
 
-export function SkillCards({ open }) {
+export function SkillCards({ open, available, onDelete }) {
   return (
     <div className="skill-grid">
-      {SKILLS.map((skill) => (
-        <button
-          className="skill-card"
-          key={skill.name}
-          onClick={() => open(skill)}
-        >
-          <IconTile icon={skill.icon} color={skill.color} />
-          <ArrowUpRight size={16} className="skill-arrow" />
-          <strong>{skill.name}</strong>
-          <span>{skill.text}</span>
-        </button>
-      ))}
+      {SKILLS.filter(
+        (skill) => !available || available.has(skill.path.split('/')[1]),
+      ).map((skill) => {
+        const name = skill.path.split('/')[1];
+        return (
+          <div className="skill-row" key={name}>
+            <button className="skill-card" onClick={() => open(skill)}>
+              <IconTile icon={skill.icon} color={skill.color} />
+              <ArrowUpRight size={16} className="skill-arrow" />
+              <strong>{skill.name}</strong>
+              <span>{skill.text}</span>
+            </button>
+            {name !== 'wd2md' && onDelete ? (
+              <DeleteButton
+                label={'删除技能：' + skill.name}
+                detail="此技能会从平台技能库和节点选择中移除。"
+                onDelete={() => onDelete(name)}
+              />
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -27,7 +27,7 @@ from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from modelgate import ModelGateRelay
-from workflow import (STAGES, MAX_ZIP, IMAGE_TYPES, TEXT_TYPES, WorkflowError,
+from workflow import (STAGES, WD2MD, SAFE_NAME, MAX_ZIP, IMAGE_TYPES, TEXT_TYPES, WorkflowError,
                       install_skill, skill_catalog, artifacts)
 from workflow_runtime import Workflow
 
@@ -73,7 +73,7 @@ def config():
 def profiles():
     with db() as connection:
         return [dict(id=row["id"], **json.loads(row["body"]))
-                for row in connection.execute("SELECT id, body FROM profiles ORDER BY id")]
+                for row in connection.execute("SELECT id, body FROM profiles WHERE deleted=0 ORDER BY id")]
 
 
 def required(body, name, limit=4096):
@@ -142,13 +142,23 @@ def opencode_config(settings, relay):
         "skills": {"paths": [str(ROOT / "skills"), str(UPLOADED_SKILLS)]},
         "instructions": [str(DATA / "workspace-context.md")],
         "permission": {"bash": "ask", "edit": "ask", "external_directory": "ask",
-                       "webfetch": "ask", "websearch": "ask"},
+                       "webfetch": "ask", "websearch": "ask", "skill": skill_permissions()},
     }
 
 
+def disabled_skills():
+    with db() as connection:
+        return {row[0] for row in connection.execute("SELECT name FROM hidden_skills")}
+
+
+def skill_permissions():
+    return {"*": "allow", **{name: "deny" for name in disabled_skills()}}
+
+
 def skill_paths():
+    hidden = disabled_skills()
     return {file.parent.name: file for root in (UPLOADED_SKILLS, ROOT / "skills")
-            for file in root.glob("*/SKILL.md") if file.is_file()}
+            for file in root.glob("*/SKILL.md") if file.is_file() and file.parent.name not in hidden}
 
 
 def opencode_env(settings, relay, configuration):
@@ -180,7 +190,7 @@ def workflow_agent(cwd, prompt, stage, folder, cpd, tests):
         "bash": "deny" if stage == "release" else "allow",
         "edit": "allow",
         "external_directory": external,
-        "webfetch": "deny", "websearch": "deny",
+        "webfetch": "deny", "websearch": "deny", "skill": skill_permissions(),
     }
     env = opencode_env(settings, relay, configuration)
     return [str(OPENCODE), "run", "--format", "json", "--", prompt], env, relay.close
@@ -366,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_request(self, code="-", size="-"):
-        if "/output?" not in self.path or code != 200:
+        if code != 200 or not any(part in self.path for part in ("/output?", "/activity/")):
             super().log_request(code, size)
 
     def reply(self, status, payload, media="application/json", headers=None):
@@ -456,6 +466,18 @@ class Handler(BaseHTTPRequestHandler):
                     WORKFLOW.start(profile, stage, automatic=body.get("automatic") is True,
                                    responses=body.get("responses"))
                     return self.reply(202, WORKFLOW.view(profile))
+            if len(route) == 2 and route[0] == "activity" and route[1] in STAGES and method == "GET":
+                _, folder, _ = WORKFLOW.location(profile)
+                logs = {}
+                if folder:
+                    for name in ("agent.log", "pipeline.log"):
+                        file = folder / route[1] / name
+                        if file.is_file() and not file.is_symlink():
+                            with file.open("rb") as stream:
+                                stream.seek(0, os.SEEK_END)
+                                stream.seek(max(0, stream.tell() - 64 * 1024))
+                                logs[name] = stream.read(64 * 1024).decode("utf-8", "replace")
+                return self.reply(200, logs)
             if len(route) == 3 and route[0] == "files" and method == "GET":
                 _, folder, _ = WORKFLOW.location(profile)
                 stage, name = route[1:]
@@ -510,12 +532,33 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/workflow/"):
             return self.workflow_request(path, method, parsed)
         if path == "/api/skills" and method == "GET":
-            return self.reply(200, skill_catalog(ROOT / "skills", UPLOADED_SKILLS))
+            hidden = disabled_skills()
+            return self.reply(200, [item for item in skill_catalog(ROOT / "skills", UPLOADED_SKILLS)
+                                    if item["name"] not in hidden])
         if path == "/api/skills" and method == "PUT":
             with LOCK:
                 WORKFLOW.idle()
                 name = install_skill(self.read_body(MAX_DOC), UPLOADED_SKILLS)
             return self.reply(201, {"name": name})
+        if path.startswith("/api/skills/") and method == "DELETE":
+            name = path.rsplit("/", 1)[-1]
+            if not SAFE_NAME.fullmatch(name) or path != "/api/skills/" + name:
+                raise RequestError("无效的技能名称")
+            if name == WD2MD:
+                raise RequestError("WD2MD 为受保护技能，不能删除", 409)
+            with LOCK:
+                WORKFLOW.idle()
+                if ACTIVE and ACTIVE.process.poll() is None:
+                    raise RequestError("请先结束交互式终端", 409)
+                target = skill_paths().get(name)
+                if not target:
+                    raise RequestError("技能不存在", 404)
+                if target.parent.parent == UPLOADED_SKILLS:
+                    shutil.rmtree(str(target.parent))
+                else:
+                    with db() as connection:
+                        connection.execute("INSERT INTO hidden_skills (name) VALUES (?)", (name,))
+            return self.reply(200, {})
         if path == "/api/state" and method == "GET":
             settings = config()
             return self.reply(200, dict(profiles=profiles(), terminal=terminal_info(),
@@ -546,9 +589,22 @@ class Handler(BaseHTTPRequestHandler):
             with db() as connection:
                 if identifier is None:
                     identifier = connection.execute("INSERT INTO profiles (body) VALUES (?)", (encoded,)).lastrowid
-                elif connection.execute("UPDATE profiles SET body=? WHERE id=?", (encoded, identifier)).rowcount != 1:
+                elif connection.execute("UPDATE profiles SET body=? WHERE id=? AND deleted=0", (encoded, identifier)).rowcount != 1:
                     raise RequestError("环境不存在", 404)
             return self.reply(200, {"id": identifier})
+        if path.startswith("/api/profiles/") and method == "DELETE":
+            identifier = path[len("/api/profiles/"):]
+            if not re.fullmatch(r"[0-9]{1,18}", identifier):
+                raise RequestError("无效的环境配置")
+            with LOCK:
+                WORKFLOW.idle()
+                if ACTIVE and ACTIVE.process.poll() is None:
+                    raise RequestError("请先结束交互式终端", 409)
+                with db() as connection:
+                    if connection.execute("UPDATE profiles SET deleted=1 WHERE id=? AND deleted=0",
+                                          (int(identifier),)).rowcount != 1:
+                        raise RequestError("环境不存在", 404)
+            return self.reply(200, {})
         if path == "/api/terminal" and method == "POST":
             body = self.json_body()
             with LOCK:
@@ -583,6 +639,15 @@ class Handler(BaseHTTPRequestHandler):
             if not name or name.startswith(".") or "/" in name or "\\" in name or any(ord(c) < 32 for c in name):
                 raise RequestError("文件名无效")
             destination = DOCS / name
+            if method == "DELETE":
+                with LOCK:
+                    WORKFLOW.idle()
+                    if ACTIVE and ACTIVE.process.poll() is None:
+                        raise RequestError("请先结束交互式终端", 409)
+                    if not destination.is_file() or destination.is_symlink():
+                        raise RequestError("文档不存在", 404)
+                    destination.unlink()
+                return self.reply(200, {})
             if method == "PUT":
                 data = self.read_body(MAX_DOC)
                 try:
@@ -623,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
             print(error, file=sys.stderr)
             self.reply(500, {"error": "操作失败，请检查服务日志及目录权限"})
 
-    do_GET = do_POST = do_PUT = handle_request
+    do_GET = do_POST = do_PUT = do_DELETE = handle_request
 
 
 def main():
@@ -644,7 +709,10 @@ def main():
     DOCS.mkdir(mode=0o700, parents=True, exist_ok=True)
     with db() as connection:
         connection.execute("CREATE TABLE IF NOT EXISTS config (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        connection.execute("CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        connection.execute("CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, body TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)")
+        if "deleted" not in {column[1] for column in connection.execute("PRAGMA table_info(profiles)")}:
+            connection.execute("ALTER TABLE profiles ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+        connection.execute("CREATE TABLE IF NOT EXISTS hidden_skills (name TEXT PRIMARY KEY)")
     token_file = DATA / "access-token"
     if not token_file.exists():
         token_file.write_text(secrets.token_urlsafe(24) + "\n", encoding="utf-8")
