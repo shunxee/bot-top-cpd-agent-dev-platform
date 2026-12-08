@@ -1,17 +1,49 @@
 """Run the workflow through OpenCode and explicit project pipeline commands."""
+import csv
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import threading
 import time
+import zipfile
 
-from workflow import (STAGES, DEFAULT_SKILLS, WorkflowError, artifacts, code_snapshot,
+from workflow import (STAGES, DEFAULT_SKILLS, WD2MD, WorkflowError, artifacts, code_snapshot,
                       export_code, git, head, import_word, load, questions, reset_stage,
                       save, validated_pipeline)
+
+
+WD2MD_PHASES = {
+    "prepare": (
+        "只执行 WD2MD 阶段 1。读取 references/stage1_init.md，在 Linux 使用 python3（3.9+）"
+        "和 PATH 中的 pandoc，按配置中的 work_root、doc_id 和 source_docx 执行。"
+        "先检查运行依赖，缺失时在日志说明。重试时复用已解包的 source.md 与 assets。"
+        "写出 triage.csv、glossary_draft.yaml，并将阶段 1 体检报告保存为节点输出中的 stage1-report.md。"
+        "完成后停止，平台会发起人工打标确认。"
+    ),
+    "convert": (
+        "人工打标已确认，只执行 WD2MD 阶段 2。读取 references/stage2_convert.md，使用 Linux python3。"
+        "主控仅做文本调度，禁止读图。图像只交给串行的零历史单图会话，每次只给对应原子 Prompt。"
+        "如果宿主无法提供这种会话，将单图指令存入节点输出中的 visual-queue.md，"
+        "用 questions.json 暂停并说明如何将回复放入 raw_replies，然后从已有合规回复继续。"
+        "按文档执行批次 lint 和 finalize，最后将成品留在配置指定的 delivery_dir。"
+        "平台展示 review_report.md 并发起人工验收。"
+    ),
+}
+
+
+def wd2md_question(message, option):
+    return [{"question": message, "options": [option]}]
+
+
+def require_wd2md_files(*paths):
+    for path in paths:
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise WorkflowError("WD2MD 缺少产物：{}".format(path.name))
 
 
 class Workflow:
@@ -83,6 +115,10 @@ class Workflow:
             node["pipeline"] = validated_pipeline(body.get("pipeline"))
             if not prompt.strip():
                 raise WorkflowError("请输入流水线计划")
+        if stage == "word" and skill != node["skill"] and WD2MD in (skill, node["skill"]):
+            reset_stage(folder / "word")
+            node.update(status="pending", answers=[], questions=[])
+            node.pop("wd2md_phase", None)
         node.update(skill=skill, prompt=prompt)
         self.store(folder, state)
 
@@ -100,6 +136,7 @@ class Workflow:
             target.rmdir()
         os.rename(str(staging), str(target))
         state["stages"]["word"].update(status="pending", answers=[], questions=[])
+        state["stages"]["word"].pop("wd2md_phase", None)
         if (folder / "word").exists():
             reset_stage(folder / "word")
         self.store(folder, state)
@@ -136,6 +173,11 @@ class Workflow:
             if (not isinstance(responses, list) or len(responses) != len(items)
                     or any(not isinstance(reply, str) or not reply.strip() or len(reply) > 4000 for reply in responses)):
                 raise WorkflowError("请回答全部澄清问题")
+            if stage == "word" and node["skill"] == WD2MD and any(
+                    len(q.get("options", [])) == 1 and q["options"][0] in
+                    ("已完成图像检查和打标", "已补齐打标", "已完成交付复核")
+                    and r.strip() != q["options"][0] for q, r in zip(items, responses)):
+                raise WorkflowError("请在完成 WD2MD 人工检查后勾选确认项")
             node["answers"].extend(dict(question=q["question"], answer=r.strip()) for q, r in zip(items, responses))
         node["status"] = "running"
         self.store(folder, state)
@@ -230,7 +272,27 @@ class Workflow:
         question_file = output / "questions.json"
         if question_file.exists():
             question_file.unlink()
-        context = dict(stage=stage, skill=str(self.skill_paths()[node["skill"]]),
+        skill = self.skill_paths()[node["skill"]]
+        wd2md = stage == "word" and node["skill"] == WD2MD
+        phase = node.get("wd2md_phase", "prepare")
+        doc = output / "work" / "source"
+        delivery = output / "output" / "source"
+        if wd2md and phase == "review":
+            self.publish_wd2md(output, delivery)
+            return
+        if wd2md and phase == "convert":
+            with (doc / "triage.csv").open(encoding="utf-8-sig", newline="") as table:
+                rows = csv.DictReader(table)
+                if not {"image_id", "route"}.issubset(rows.fieldnames or []):
+                    raise WorkflowError("triage.csv 缺少 image_id 或 route 列")
+                incomplete = [row["image_id"] for row in rows
+                              if (row.get("route") or "").strip() not in ("fast", "seq", "dense", "ui", "skip")]
+            if incomplete:
+                node["questions"] = wd2md_question(
+                    "请补齐 {} 中以下图号的 route：{}".format(doc / "triage.csv", ", ".join(incomplete)[:500]),
+                    "已补齐打标")
+                return
+        context = dict(stage=stage, skill=str(skill),
                        output=str(output), word_input=str(folder / "input"),
                        confirmed_requirements=str(folder / "word" / "requirements.md"),
                        cpd=str(cpd), tests=str(tests), instructions=node["prompt"],
@@ -245,6 +307,13 @@ class Workflow:
             "release": ("根据所选技能、流水线及用户执行计划生成 release-plan.md 到 output。"
                         "本节点由平台执行已配置的出包、部署、IT 命令。你只准备计划，不运行部署、测试或 Git 推送。"),
         }[stage]
+        if stage == "develop" and state["stages"]["word"]["skill"] == WD2MD:
+            context["wd2md_delivery"] = str(folder / "word" / "wd2md-delivery.zip")
+            brief += "如需原图、UML 或术语，使用 wd2md_delivery 中的交付包。"
+        if wd2md:
+            brief = WD2MD_PHASES[phase]
+            context.update(source_docx=str(folder / "input" / "source.docx"), work_root=str(output),
+                           doc_id=doc.name, doc_dir=str(doc), delivery_dir=str(delivery))
         prompt = ("先读取并遵循指定的 SKILL.md。{}\n若仍需用户确认，在 output 写 questions.json，"
                   "结构为 [{{\"question\":\"问题\",\"options\":[\"选项1\",\"选项2\"]}}]，"
                   "可用空选项要求自由输入；有问题时暂停。已提供的答案不要重新提问。"
@@ -274,6 +343,32 @@ class Workflow:
         node["questions"] = questions(question_file)
         if node["questions"]:
             return
+        if wd2md:
+            if phase == "prepare":
+                require_wd2md_files(doc / "source.md", doc / "image_manifest.csv",
+                                    doc / "triage.csv", doc / "glossary_draft.yaml", output / "stage1-report.md")
+                shutil.copyfile(str(doc / "triage.csv"), str(output / "triage.csv"))
+                node["wd2md_phase"] = "convert"
+                node["questions"] = wd2md_question(
+                    "请按阶段 1 体检报告处理漏图和待转换图片，在部署机或节点的共享终端编辑 {}，并核对 {}。".format(
+                        doc / "triage.csv", doc / "ai_images"),
+                    "已完成图像检查和打标")
+                return
+            with log_path.open("ab") as log:
+                self.run_command(["python3", str(skill.parent / "scripts" / "lint_replies.py"),
+                                  "--doc-dir", str(doc), "--check-manifest"],
+                                 cwd, os.environ, log, 120)
+                self.run_command(["python3", str(skill.parent / "scripts" / "finalize.py"),
+                                  "--doc-dir", str(doc), "--output-dir", str(delivery.parent),
+                                  "--prune-config", str(skill.parent / "config" / "prune_sections.yaml"), "--force"],
+                                 cwd, os.environ, log, 300)
+            require_wd2md_files(delivery / "document.md", delivery / "review_report.md")
+            shutil.copyfile(str(delivery / "review_report.md"), str(output / "review_report.md"))
+            self.bundle_wd2md(output, delivery)
+            node["wd2md_phase"] = "review"
+            node["questions"] = wd2md_question(
+                "请复核 review_report.md、抽检图形渲染并核对术语。预览交付包可用于验收。", "已完成交付复核")
+            return
         expected = output / {"word": "requirements.md", "develop": "development.md",
                              "release": "release-plan.md"}[stage]
         if not expected.is_file() or expected.is_symlink() or not expected.stat().st_size:
@@ -294,6 +389,27 @@ class Workflow:
                     raise WorkflowError("流水线修改了 CPD 源码，请清理生成文件并重新执行 IT")
         export_code(output / "cpd-delivery.zip", patch, files)
         state["tested"] = fingerprint
+
+    @staticmethod
+    def bundle_wd2md(output, delivery):
+        bundle = output / "wd2md-delivery.zip"
+        temp = bundle.with_suffix(".tmp")
+        with zipfile.ZipFile(str(temp), "w", zipfile.ZIP_DEFLATED) as archive:
+            for file in sorted(delivery.rglob("*")):
+                if not file.is_symlink() and file.is_file() and delivery in file.resolve().parents:
+                    archive.write(str(file), str(file.relative_to(delivery)))
+        os.replace(str(temp), str(bundle))
+
+    def publish_wd2md(self, output, delivery):
+        require_wd2md_files(delivery / "document.md", delivery / "review_report.md",
+                            output / "wd2md-delivery.zip")
+        # Publish the reviewed snapshot so downstream input matches what was approved.
+        with zipfile.ZipFile(str(output / "wd2md-delivery.zip")) as archive:
+            (output / "requirements.md").write_bytes(archive.read("document.md"))
+            for name in archive.namelist():
+                path = Path(name)
+                if len(path.parts) == 2 and path.parts[0] == "diagrams" and path.suffix == ".puml":
+                    (output / path.name).write_bytes(archive.read(name))
 
     def push(self, profile, body):
         self.idle()

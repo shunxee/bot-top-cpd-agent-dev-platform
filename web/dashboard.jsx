@@ -18,6 +18,15 @@ const terminalFallback = (
 );
 const SKILLS = [
   {
+    name: 'WD2MD v1.2',
+    text: '将 Word 拆包、按图分流并发布 Markdown 交付包。',
+    icon: FileText,
+    color: 'blue',
+    path: 'skills/wd2md/SKILL.md',
+    detail:
+      'Word 转 Markdown 节点的新建工作流默认使用此技能。按阶段 1 体检报告完成图像检查和打标，再复核阶段 2 的 Markdown、PlantUML 与术语。',
+  },
+  {
     name: 'SDFS2 文档转 Markdown',
     text: '整理软件设计文档，提取结构化上下文。',
     icon: FileText,

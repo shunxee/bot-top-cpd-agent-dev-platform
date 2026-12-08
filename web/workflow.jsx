@@ -53,7 +53,7 @@ const LABELS = {
   failed: '需处理',
 };
 const IMAGES = /\.(png|jpe?g|gif|webp)$/i;
-const TEXT = /\.(md|txt|puml|uml|mmd|log|json)$/i;
+const TEXT = /\.(md|txt|puml|uml|mmd|log|json|csv)$/i;
 
 export function Home({ navigate }) {
   return (
