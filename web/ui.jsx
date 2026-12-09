@@ -13,6 +13,17 @@ export function Button({ children, kind = 'secondary', ...props }) {
     </button>
   );
 }
+export function Switch({ checked, onCheckedChange, children }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked}
+      className="toggle-switch" onClick={() => onCheckedChange(!checked)}>
+      <span className="toggle-switch-track" aria-hidden="true">
+        <span className="toggle-switch-thumb" />
+      </span>
+      {children}
+    </button>
+  );
+}
 export function IconTile({ icon: Icon, color = 'green' }) {
   return (
     <span className={'icon-tile ' + color}>

@@ -4,7 +4,6 @@ import {
   Box,
   Braces,
   FileText,
-  Play,
   Square,
   Terminal as TerminalIcon,
 } from 'lucide-react';
@@ -19,21 +18,12 @@ const terminalFallback = (
 const SKILLS = [
   {
     name: 'WD2MD v1.2',
-    text: '将 Word 拆包、按图分流并发布 Markdown 交付包。',
+    text: 'SDFS2 Word 转 Markdown、流程图分流与交付。',
     icon: FileText,
     color: 'blue',
     path: 'skills/wd2md/SKILL.md',
     detail:
       'Word 转 Markdown 节点的新建工作流默认使用此技能。按阶段 1 体检报告完成图像检查和打标，再复核阶段 2 的 Markdown、PlantUML 与术语。',
-  },
-  {
-    name: 'SDFS2 文档转 Markdown',
-    text: '整理软件设计文档，提取结构化上下文。',
-    icon: FileText,
-    color: 'blue',
-    path: 'skills/sdfs2-to-markdown/SKILL.md',
-    detail:
-      '从用户提供的设计文档提取章节、接口、状态与需求编号。将 Markdown 副本保存到 docs，保留源文件并标记无法确认的内容。',
   },
   {
     name: 'CPD 项目开发',
@@ -55,69 +45,30 @@ const SKILLS = [
   },
 ];
 
-export function TerminalPanel({
-  session,
-  profile,
-  hasKey,
-  start,
-  stop,
-  onExit,
-  notify,
-}) {
-  const ready = Boolean(profile && hasKey);
+export function TerminalPanel({ session, profile, stop, onExit, notify }) {
   const titleId = useId();
   return (
     <section className="terminal-panel app-frame" aria-labelledby={titleId}>
       <div className="terminal-top">
         <div>
           <TerminalIcon size={17} />
-          <h2 id={titleId}>
-            {session?.kind === 'ssh' ? session.label : 'OpenCode 终端'}
-          </h2>
+          <h2 id={titleId}>{session.label}</h2>
         </div>
-        <Status ready={session?.running}>
-          {session?.running ? '会话运行中' : '会话未运行'}
+        <Status ready={session.running}>
+          {session.running ? '会话运行中' : '会话已结束'}
         </Status>
       </div>
-      {session ? (
-        <Suspense fallback={terminalFallback}>
-          <TerminalView
-            sessionId={session.id}
-            onExit={onExit}
-            notify={notify}
-          />
-        </Suspense>
-      ) : (
-        <div className="terminal-empty" data-enter>
-          <div className="terminal-idle-label">
-            <TerminalIcon size={16} /> 等待启动会话
-          </div>
-          <p>
-            {ready
-              ? '在当前环境的项目目录中启动 OpenCode。'
-              : '启动前，请配置 ModelGate 和上下位机环境。'}
-          </p>
-          <Button kind="primary" onClick={start}>
-            <Play size={14} />
-            启动会话
-          </Button>
-        </div>
-      )}
+      <Suspense fallback={terminalFallback}>
+        <TerminalView sessionId={session.id} onExit={onExit} notify={notify} />
+      </Suspense>
       <div className="terminal-footer">
-        <span>{profile ? profile.name : '未选择环境'}</span>
-        {session?.running ? (
+        <span>{profile?.name || 'SSH 联调'}</span>
+        {session.running ? (
           <Button onClick={stop}>
             <Square size={13} />
             结束会话
           </Button>
-        ) : session ? (
-          <Button onClick={start}>
-            <Play size={13} />
-            重新启动
-          </Button>
-        ) : (
-          <span>OpenCode TUI</span>
-        )}
+        ) : null}
       </div>
     </section>
   );

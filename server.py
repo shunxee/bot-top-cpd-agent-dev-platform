@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from modelgate import ModelGateRelay
 from workflow import (STAGES, WD2MD, SAFE_NAME, MAX_ZIP, IMAGE_TYPES, TEXT_TYPES, WorkflowError,
                       install_skill, skill_catalog, artifacts)
-from workflow_runtime import Workflow
+from workflow_runtime import Workflow, event_tokens
 
 
 ROOT = Path(__file__).resolve().parent
@@ -65,9 +65,19 @@ def db():
     return connection
 
 
+def model_sources(connection):
+    settings = dict(connection.execute("SELECT name, value FROM config"))
+    sources = [dict(id="starmind", name="StarMind", model=settings.get("model", MODELS[0]),
+                    baseURL=settings.get("baseURL", DEFAULT_URL), key=settings.get("key", ""))]
+    sources.extend(dict(id=row["id"], **json.loads(row["body"]))
+                   for row in connection.execute("SELECT id, body FROM model_sources ORDER BY rowid"))
+    active = next((source for source in sources if source["id"] == settings.get("activeSource")), sources[0])
+    return sources, active
+
+
 def config():
     with db() as connection:
-        return dict(connection.execute("SELECT name, value FROM config").fetchall())
+        return model_sources(connection)[1]
 
 
 def profiles():
@@ -131,13 +141,15 @@ def opencode_config(settings, relay):
         "variants": {level: {"reasoningEffort": value} for level, value in
                      (("off", None), ("low", "low"), ("medium", "medium"), ("high", "high"))},
     }
+    source = settings.get("id", "starmind")
+    models = MODELS if source == "starmind" else (settings["model"],)
     return {
         "$schema": "https://opencode.ai/config.json",
-        "model": "starmind/" + settings["model"],
-        "provider": {"starmind": {"name": "StarMind", "npm": "@ai-sdk/openai-compatible",
+        "model": source + "/" + settings["model"],
+        "provider": {source: {"name": settings.get("name", "StarMind"), "npm": "@ai-sdk/openai-compatible",
                                 "options": {"baseURL": relay.base_url,
                                             "apiKey": "{env:CPD_MODELGATE_RELAY_TOKEN}"},
-                                "models": {name: dict(model, name=name) for name in MODELS}}},
+                                "models": {name: dict(model, name=name) for name in models}}},
         "autoupdate": False,
         "skills": {"paths": [str(ROOT / "skills"), str(UPLOADED_SKILLS)]},
         "instructions": [str(DATA / "workspace-context.md")],
@@ -173,7 +185,7 @@ def opencode_env(settings, relay, configuration):
     return env
 
 
-def workflow_agent(cwd, prompt, stage, folder, cpd, tests):
+def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None):
     settings = config()
     if not settings.get("key"):
         raise WorkflowError("请先配置 ModelGate API Key")
@@ -192,11 +204,40 @@ def workflow_agent(cwd, prompt, stage, folder, cpd, tests):
         "external_directory": external,
         "webfetch": "deny", "websearch": "deny", "skill": skill_permissions(),
     }
+    if stage == "revision":
+        configuration["permission"] = {"*": "deny"}
+        configuration["skills"] = {"paths": []}
     env = opencode_env(settings, relay, configuration)
-    return [str(OPENCODE), "run", "--format", "json", "--", prompt], env, relay.close
+    args = [str(OPENCODE), "run", "--format", "json", "--thinking"]
+    if image is not None:
+        args.extend(["--file"] + ([str(path) for path in image] if isinstance(image, tuple) else [str(image)]))
+    return args + ["--", prompt], env, relay.close
 
 
 WORKFLOW = Workflow(DATA / "workflows", workflow_agent, skill_paths, LOCK)
+
+
+ACTIVITY_LOGS = ("agent.log", "pipeline.log")
+ACTIVITY_BYTES = 64 * 1024
+ACTIVITY_TOKENS = {}
+
+
+def live_tokens(file, stream, stat):
+    identity = (stat.st_dev, stat.st_ino)
+    previous, offset, total = ACTIVITY_TOKENS.pop(file, (None, 0, 0))
+    if previous != identity or offset > stat.st_size:
+        offset, total = 0, 0
+    stream.seek(offset)
+    while offset < stat.st_size:
+        line = stream.readline(stat.st_size - offset)
+        if not line.endswith(b"\n"):
+            break
+        total += event_tokens(line)
+        offset += len(line)
+    if len(ACTIVITY_TOKENS) >= 16:
+        ACTIVITY_TOKENS.pop(next(iter(ACTIVITY_TOKENS)))
+    ACTIVITY_TOKENS[file] = identity, offset, total
+    return total or None
 
 
 class Terminal:
@@ -304,7 +345,7 @@ def start_terminal(body):
     if ACTIVE and ACTIVE.process.poll() is None:
         raise RequestError("已有一个运行中的终端，请先结束当前会话", 409)
     settings = config()
-    if not settings.get("key"):
+    if body.get("kind") == "agent" and not settings.get("key"):
         raise RequestError("请先在模型设置中保存 API Key")
     kind = body.get("kind")
     env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
@@ -403,9 +444,9 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError("请求体过大", 413)
         return self.rfile.read(size)
 
-    def json_body(self):
+    def json_body(self, limit=65536):
         try:
-            body = json.loads(self.read_body(65536))
+            body = json.loads(self.read_body(limit))
         except (ValueError, UnicodeError):
             raise RequestError("请求内容无效")
         if not isinstance(body, dict):
@@ -426,15 +467,72 @@ class Handler(BaseHTTPRequestHandler):
         if profile is None:
             raise RequestError("环境不存在", 404)
         route = parts[1:]
+        if (len(route) == 3 and route[0] == "activity" and route[1] in STAGES
+                and route[2] in ACTIVITY_LOGS and method == "GET"):
+            with LOCK:
+                _, folder, _ = WORKFLOW.location(profile)
+                name = route[2]
+                file = folder / route[1] / name if folder else None
+                if file is None or not file.is_file() or file.is_symlink():
+                    raise RequestError("执行日志尚未生成", 404)
+                stream = file.open("rb")
+            with stream:
+                remaining = os.fstat(stream.fileno()).st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="{}"'.format(name))
+                self.send_header("Content-Length", str(remaining))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                while remaining:
+                    chunk = stream.read(min(remaining, ACTIVITY_BYTES))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return
         with LOCK:
             if not route and method == "GET":
                 return self.reply(200, WORKFLOW.view(profile))
             if route == ["source"] and method == "PUT":
                 WORKFLOW.upload(profile, self.read_body(MAX_DOC))
                 return self.reply(200, WORKFLOW.view(profile))
+            if len(route) == 3 and route[:2] == ["word", "triage-image"] and method == "GET":
+                _, folder, _ = WORKFLOW.location(profile)
+                run_id = parse_qs(parsed.query).get("run", [""])[0]
+                return self.reply(200, WORKFLOW.triage_preview(folder, route[2], run_id), "image/png")
+            if route == ["word", "visual-replies"] and method == "PUT":
+                WORKFLOW.upload_word_review_input(profile, route[1], self.read_body(MAX_DOC))
+                return self.reply(200, WORKFLOW.view(profile))
             if route == ["word", "pdf"] and method == "PUT":
                 WORKFLOW.upload_pdf(profile, self.read_body(MAX_ZIP))
                 return self.reply(200, WORKFLOW.view(profile))
+            if len(route) == 3 and route[:2] == ["word", "revisions"] and method == "POST":
+                action = route[2]
+                body = self.json_body(1480000) if action in ("add", "update") else self.json_body()
+                if action == "generate":
+                    if ACTIVE and ACTIVE.process.poll() is None:
+                        raise RequestError("请先结束当前交互式终端", 409)
+                    WORKFLOW.start_revisions(profile, body)
+                elif action in ("add", "update", "accept", "reject"):
+                    WORKFLOW.edit_revision(profile, action, body)
+                else:
+                    raise RequestError("未知修订操作", 404)
+                return self.reply(200, WORKFLOW.view(profile))
+            if len(route) == 4 and route[:2] == ["word", "revision-image"] and method == "GET":
+                _, folder, state = WORKFLOW.location(profile)
+                identifier, variant = route[2:]
+                if (not folder or parse_qs(parsed.query).get("run") != [folder.name]
+                        or not any(issue["id"] == identifier for issue in state.get("revisionIssues", ()))
+                        or variant not in ("before", "after", "source", "evidence")):
+                    raise RequestError("修订图片不存在", 404)
+                directory = folder / "revision-drafts" / identifier
+                for extension, media in IMAGE_TYPES.items():
+                    file = directory / (variant + extension)
+                    if file.is_file() and not file.is_symlink():
+                        return self.reply(200, file.read_bytes(), media)
+                raise RequestError("修订图片暂无预览", 404)
             if route == ["word", "review"] and method == "POST":
                 WORKFLOW.review(profile, self.json_body().get("notes", ""))
                 return self.reply(200, WORKFLOW.view(profile))
@@ -464,25 +562,40 @@ class Handler(BaseHTTPRequestHandler):
                     if ACTIVE and ACTIVE.process.poll() is None:
                         raise RequestError("请先结束当前交互式终端", 409)
                     WORKFLOW.start(profile, stage, automatic=body.get("automatic") is True,
-                                   responses=body.get("responses"))
+                                   responses=body.get("responses"), triage=body.get("triage"))
                     return self.reply(202, WORKFLOW.view(profile))
             if len(route) == 2 and route[0] == "activity" and route[1] in STAGES and method == "GET":
                 _, folder, _ = WORKFLOW.location(profile)
-                logs = {}
+                logs = {"truncated": False, "revisions": {}}
+                revisions = parse_qs(parsed.query)
                 if folder:
-                    for name in ("agent.log", "pipeline.log"):
+                    for name in ACTIVITY_LOGS:
                         file = folder / route[1] / name
                         if file.is_file() and not file.is_symlink():
                             with file.open("rb") as stream:
-                                stream.seek(0, os.SEEK_END)
-                                stream.seek(max(0, stream.tell() - 64 * 1024))
-                                logs[name] = stream.read(64 * 1024).decode("utf-8", "replace")
+                                stat = os.fstat(stream.fileno())
+                                revision = "{}-{}-{}-{}".format(
+                                    folder.name, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                                logs["revisions"][name] = revision
+                                offset = max(0, stat.st_size - ACTIVITY_BYTES)
+                                logs["truncated"] = logs["truncated"] or bool(offset)
+                                if revisions.get(name) == [revision]:
+                                    continue
+                                stream.seek(offset)
+                                raw = stream.read(min(stat.st_size, ACTIVITY_BYTES))
+                                if offset and b"\n" in raw:
+                                    raw = raw.split(b"\n", 1)[-1]
+                                logs[name] = raw.decode("utf-8", "replace")
+                                if name == "agent.log":
+                                    logs["tokens"] = live_tokens(file, stream, stat)
                 return self.reply(200, logs)
             if len(route) == 3 and route[0] == "files" and method == "GET":
-                _, folder, _ = WORKFLOW.location(profile)
+                _, folder, state = WORKFLOW.location(profile)
                 stage, name = route[1:]
-                if folder and stage in STAGES + ("input",) and name in artifacts(folder / stage):
-                    file = folder / stage / name
+                if folder and stage in STAGES + ("input",) and name and not name.startswith(".") and name != "questions.json":
+                    file = WORKFLOW.artifact(folder, state, stage, name)
+                    if not file.is_file() or file.is_symlink():
+                        raise RequestError("产物不存在", 404)
                     if file.stat().st_size > MAX_ZIP:
                         raise RequestError("产物超过下载大小限制", 413)
                     preview = parse_qs(parsed.query).get("preview") == ["1"]
@@ -507,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
             file = (base / (path.lstrip("/") or "index.html")).resolve()
             if base not in file.parents or not file.is_file():
                 raise RequestError("页面不存在", 404)
-            media = "text/javascript" if file.suffix in (".js", ".mjs") else mimetypes.guess_type(str(file))[0]
+            media = "text/javascript" if file.suffix in (".js", ".mjs") else (IMAGE_TYPES.get(file.suffix.lower()) or mimetypes.guess_type(str(file))[0])
             return self.reply(200, file.read_bytes(), media or "application/octet-stream")
         if method != "GET":
             origin = self.headers.get("Origin")
@@ -534,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/skills" and method == "GET":
             hidden = disabled_skills()
             return self.reply(200, [item for item in skill_catalog(ROOT / "skills", UPLOADED_SKILLS)
-                                    if item["name"] not in hidden])
+                                    if item["name"] not in hidden and item["name"] != "sdfs2-to-markdown"])
         if path == "/api/skills" and method == "PUT":
             with LOCK:
                 WORKFLOW.idle()
@@ -560,28 +673,57 @@ class Handler(BaseHTTPRequestHandler):
                         connection.execute("INSERT INTO hidden_skills (name) VALUES (?)", (name,))
             return self.reply(200, {})
         if path == "/api/state" and method == "GET":
-            settings = config()
+            with db() as connection:
+                sources, settings = model_sources(connection)
+            public = [{**{k: v for k, v in source.items() if k != "key"}, "hasKey": bool(source["key"])}
+                      for source in sources]
             return self.reply(200, dict(profiles=profiles(), terminal=terminal_info(),
-                                       model=settings.get("model", MODELS[0]),
-                                       baseURL=settings.get("baseURL", DEFAULT_URL),
+                                       model=settings["model"], baseURL=settings["baseURL"],
+                                       sources=public, activeSource=settings["id"],
                                        hasKey=bool(settings.get("key")), engineReady=OPENCODE.is_file()))
+        if path == "/api/model/active" and method == "POST":
+            identifier = self.json_body().get("id")
+            with LOCK, db() as connection:
+                WORKFLOW.idle()
+                sources, _ = model_sources(connection)
+                if not any(source["id"] == identifier for source in sources):
+                    raise RequestError("模型源不存在", 404)
+                connection.execute("INSERT OR REPLACE INTO config VALUES ('activeSource', ?)", (identifier,))
+            return self.reply(200, {})
         if path == "/api/model" and method == "POST":
             body = self.json_body()
             base_url = required(body, "baseURL", 512)
             url = urlsplit(base_url)
             if url.scheme not in ("http", "https") or not url.hostname or url.username or url.query or url.fragment:
                 raise RequestError("请输入有效的 HTTP(S) API 地址")
-            model = body.get("model")
-            if model not in MODELS:
-                raise RequestError("模型不在可选列表中")
-            settings = {"baseURL": base_url, "model": model}
-            if body.get("key"):
-                settings["key"] = required(body, "key")
-            elif not config().get("key"):
-                raise RequestError("首次配置需要 API Key")
-            with db() as connection:
-                connection.executemany("INSERT OR REPLACE INTO config VALUES (?, ?)", settings.items())
-            return self.reply(200, {})
+            model = required(body, "model", 160)
+            if any(ord(char) < 32 for char in model):
+                raise RequestError("模型 ID 无效")
+            identifier = body.get("id", "starmind")
+            with LOCK, db() as connection:
+                WORKFLOW.idle()
+                sources, _ = model_sources(connection)
+                previous = next((source for source in sources if source["id"] == identifier), None)
+                if identifier != "new" and previous is None:
+                    raise RequestError("模型源不存在", 404)
+                key = required(body, "key") if body.get("key") else (previous or {}).get("key")
+                if not key:
+                    raise RequestError("首次配置需要 API Key")
+                if identifier == "starmind":
+                    if model not in MODELS:
+                        raise RequestError("模型不在 StarMind 的可选列表中")
+                    connection.executemany("INSERT OR REPLACE INTO config VALUES (?, ?)",
+                                           (("baseURL", base_url), ("model", model), ("key", key)))
+                else:
+                    if identifier == "new":
+                        identifier = "source-" + secrets.token_hex(6)
+                    name = required(body, "name", 80)
+                    source = json.dumps(dict(name=name, model=model, baseURL=base_url, key=key), ensure_ascii=False)
+                    if previous:
+                        connection.execute("UPDATE model_sources SET body=? WHERE id=?", (source, identifier))
+                    else:
+                        connection.execute("INSERT INTO model_sources (id, body) VALUES (?, ?)", (identifier, source))
+            return self.reply(200, {"id": identifier})
         if path == "/api/profiles" and method == "POST":
             body = self.json_body()
             encoded = json.dumps(validate_profile(body), ensure_ascii=False)
@@ -713,6 +855,7 @@ def main():
         if "deleted" not in {column[1] for column in connection.execute("PRAGMA table_info(profiles)")}:
             connection.execute("ALTER TABLE profiles ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         connection.execute("CREATE TABLE IF NOT EXISTS hidden_skills (name TEXT PRIMARY KEY)")
+        connection.execute("CREATE TABLE IF NOT EXISTS model_sources (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
     token_file = DATA / "access-token"
     if not token_file.exists():
         token_file.write_text(secrets.token_urlsafe(24) + "\n", encoding="utf-8")

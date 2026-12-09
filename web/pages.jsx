@@ -234,38 +234,57 @@ export function DocsPage({ authenticated, protectedAction, notify }) {
   );
 }
 
-export function ModelPage({ state, openModel }) {
+export function ModelPage({ state, openModel, activateModel }) {
   return (
     <>
       <Heading
         title="模型设置"
-        text="配置公司内部 ModelGate 服务及 OpenCode 默认模型。"
+        text="保存多个 OpenAI 兼容模型源，选择后供下一次 Agent 运行使用。"
       >
-        <Button kind="primary" onClick={openModel}>
-          <Settings2 size={16} />
-          编辑设置
+        <Button kind="primary" onClick={() => openModel()}>
+          <Plus size={16} />
+          新增模型源
         </Button>
       </Heading>
-      <section className="panel model-summary">
-        <div className="provider-box">
-          <IconTile icon={Cpu} />
-          <div>
-            <strong>StarMind</strong>
-            <small>OpenAI-compatible · Chat Completions</small>
-          </div>
-          <Status ready={state.hasKey}>
-            {state.hasKey ? '已配置' : '待配置'}
-          </Status>
-        </div>
-        <dl>
-          <dt>API 地址</dt>
-          <dd>{state.baseURL}</dd>
-          <dt>默认模型</dt>
-          <dd>{state.model}</dd>
-          <dt>可用模型</dt>
-          <dd>GLM5.3-Flash · deepseek · any</dd>
-        </dl>
-      </section>
+      <div className="model-source-grid">
+        {(state.sources || []).map((source) => (
+          <section key={source.id} className="panel model-summary">
+            <div className="provider-box">
+              <IconTile icon={Cpu} />
+              <div>
+                <strong>{source.name}</strong>
+                <small>{source.model}</small>
+              </div>
+              <Status ready={source.id === state.activeSource}>
+                {source.id === state.activeSource
+                  ? '当前使用'
+                  : source.hasKey
+                    ? '已配置'
+                    : '待配置'}
+              </Status>
+            </div>
+            <dl>
+              <dt>API 地址</dt>
+              <dd>{source.baseURL}</dd>
+            </dl>
+            <div className="flow-actions model-source-actions">
+              <Button onClick={() => openModel(source)}>
+                <Settings2 size={15} />
+                编辑设置
+              </Button>
+              {source.id !== state.activeSource ? (
+                <Button
+                  kind="primary"
+                  disabled={!source.hasKey}
+                  onClick={() => activateModel(source.id)}
+                >
+                  设为当前模型源
+                </Button>
+              ) : null}
+            </div>
+          </section>
+        ))}
+      </div>
     </>
   );
 }

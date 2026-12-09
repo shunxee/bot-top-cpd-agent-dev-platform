@@ -1,9 +1,11 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -13,8 +15,13 @@ import {
   Braces,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleHelp,
   FileText,
+  FileSearch,
+  Images,
+  ListChecks,
   GitBranch,
   GitMerge,
   Layers3,
@@ -27,7 +34,7 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { api } from './api';
-import { SkillCards, TerminalPanel } from './dashboard';
+import { SkillCards } from './dashboard';
 import {
   Button,
   ConfirmButton,
@@ -78,16 +85,9 @@ const TEXT = /\.(md|txt|puml|uml|mmd|log|json|csv)$/i;
 export function Home({ navigate }) {
   return (
     <div className="home-page">
-      <section className="home-hero">
+      <section className="home-hero" aria-labelledby="home-title">
         <div className="home-copy">
-          <div className="home-label">
-            <WorkflowIcon size={17} /> CPD 开发工作流
-          </div>
-          <h1>
-            从设计文档
-            <br />
-            到可交付代码<span>。</span>
-          </h1>
+          <h1 id="home-title">从设计文档到可交付代码<span>。</span></h1>
           <p>
             导入 SDFS 文档，由 Agent 解析需求、修改 CPD
             项目，再按流水线完成出包、部署和集成测试。
@@ -96,40 +96,112 @@ export function Home({ navigate }) {
             打开开发工作台 <ArrowRight size={17} />
           </Button>
         </div>
-        <div className="home-flow" aria-label="流程导航">
-          {STAGES.map(({ id, index, name, detail, icon: Icon }) => (
-            <button key={id} className="home-step" onClick={() => navigate(id)}>
-              <span className="flow-index">{index}</span>
-              <span className="flow-icon">
-                <Icon size={22} />
-              </span>
-              <span>
-                <strong>{name}</strong>
-                <small>{detail}</small>
-              </span>
-              <ArrowRight size={16} />
-            </button>
-          ))}
+        <figure className="home-hero-art">
+          <img
+            src="/cpd-workflow-hero.webp"
+            alt="几何积木风格的开发者用笔记本编程，惊喜地看着周围浮现的代码窗口"
+            width="1448"
+            height="1086"
+          />
+        </figure>
+      </section>
+      <section className="home-block" aria-labelledby="home-setup-title">
+        <header>
+          <h2 id="home-setup-title">第一次使用</h2>
+          <p>选定联调环境和模型源，再查看各节点用到的技能。常用设置可以按环境保存。</p>
+        </header>
+        <div className="home-action-list">
+          <button className="home-action" onClick={() => navigate('profiles')}>
+            <Layers3 size={21} aria-hidden="true" />
+            <span>
+              <strong>环境配置</strong>
+              <small>配置 CPD 项目、测试目录和上下位机。</small>
+            </span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
+          <button className="home-action" onClick={() => navigate('skills')}>
+            <Braces size={21} aria-hidden="true" />
+            <span>
+              <strong>技能库</strong>
+              <small>查看内置技能，或上传团队使用的技能。</small>
+            </span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
+          <button className="home-action" onClick={() => navigate('model')}>
+            <Layers3 size={21} aria-hidden="true" />
+            <span><strong>模型设置</strong><small>配置 ModelGate 或其他兼容模型源，选择可接收图片的模型处理文档图形。</small></span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
+          <button className="home-action" onClick={() => navigate('docs')}>
+            <FileText size={21} aria-hidden="true" />
+            <span><strong>项目文档</strong><small>管理开发和联调时需要参考的项目资料。</small></span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
         </div>
       </section>
-      <div className="home-links">
-        <button onClick={() => navigate('profiles')}>
-          <Layers3 size={21} />
-          <span>
-            <strong>环境配置</strong>
-            <small>配置 CPD 项目、测试目录和上下位机。</small>
-          </span>
-          <ArrowRight size={16} />
-        </button>
-        <button onClick={() => navigate('skills')}>
-          <Braces size={21} />
-          <span>
-            <strong>技能库</strong>
-            <small>管理各工作流节点使用的技能。</small>
-          </span>
-          <ArrowRight size={16} />
-        </button>
-      </div>
+      <section className="home-block" aria-labelledby="home-guide-title">
+        <header>
+          <h2 id="home-guide-title">从需求到交付的三个阶段</h2>
+          <p>每个阶段都有独立的工作区，可查看输入、执行过程和产物。</p>
+        </header>
+        <div className="home-steps">
+          {STAGES.map(({ id, index, name, detail }) => (
+            <button key={id} className="home-step" onClick={() => navigate(id)}>
+              <span className="home-step-number" aria-hidden="true">{index}</span>
+              <span><strong>{name}</strong><small>{detail}</small></span>
+              <ArrowRight size={17} aria-hidden="true" />
+            </button>
+          ))}
+          <button className="home-step home-step-run" onClick={() => navigate('workspace')}>
+            <WorkflowIcon size={21} aria-hidden="true" />
+            <span><strong>一键运行工作流</strong><small>按顺序执行已配置的节点，在需要人工确认时暂停。</small></span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+      <section className="home-block" aria-labelledby="home-notes-title">
+        <header>
+          <h2 id="home-notes-title">在关键节点保留人工确认</h2>
+          <p>
+            转换后，可并排对照 Word 原文 PDF 与生成的 Markdown，检查需求条目、表格和流程图。
+            两栏可同步滚动，也能单独微调位置。确认过的 Markdown 和审阅备注会随工作流交给 CPD 开发节点。
+          </p>
+        </header>
+        <div className="home-review">
+          <article>
+            <ListChecks size={22} aria-hidden="true" />
+            <h3>图片分流</h3>
+            <p>逐张核对流程图、时序图和界面截图的分类。拿不准的图可以交给 Agent 判断。</p>
+          </article>
+          <article>
+            <FileSearch size={22} aria-hidden="true" />
+            <h3>原文与产物比对</h3>
+            <p>并排核对原文 PDF 和 Markdown，按需切换渲染与 Raw，再把确认稿和备注传给开发节点。</p>
+          </article>
+        </div>
+      </section>
+      <section className="home-block" aria-labelledby="home-results-title">
+        <header>
+          <h2 id="home-results-title">用同一工作区追踪执行结果</h2>
+          <p>
+            通过 Agent 的工具调用、执行记录和产物查看进度。
+            集成测试通过后，可以下载变更包，或确认后将代码推送到项目仓库。
+          </p>
+        </header>
+        <div className="home-results">
+          <article className="home-log-summary">
+            <h3><Terminal size={18} aria-hidden="true" /> 执行日志与产物</h3>
+            <ul>
+              <li>实时查看 Agent 回复和工具调用</li>
+              <li>下载完整日志、流程图和转换产物</li>
+            </ul>
+          </article>
+          <article className="home-delivery-summary">
+            <h3><GitBranch size={18} aria-hidden="true" /> 测试后交付</h3>
+            <p>按保存的流水线出包、部署并运行 IT。通过后，可下载代码变更包或确认推送到 Git 仓库。</p>
+          </article>
+        </div>
+      </section>
     </div>
   );
 }
@@ -143,84 +215,97 @@ function Status({ status = 'pending' }) {
   );
 }
 
-function Collapsible({ terminalProps }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="console-drawer">
-      <button
-        className="console-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Terminal size={17} />
-        共享终端
-        <ChevronDown size={16} />
-      </button>
-      {open ? <TerminalPanel {...terminalProps} /> : null}
-    </section>
-  );
+function formatAgentLine(line) {
+  if (!line.startsWith('{')) return line;
+  try {
+    const event = JSON.parse(line);
+    const part = event.part || {};
+    if (event.type === 'text') return part.text || '';
+    if (event.type === 'reasoning' && part.text)
+      return '推理 · ' + part.text;
+    if (event.type === 'step_start') return '› 开始执行步骤';
+    if (event.type === 'tool_use') {
+      const state = part.state || {};
+      return [
+        '› ' +
+          (part.tool || '工具') +
+          (state.title ? ' · ' + state.title : ''),
+        state.input
+          ? '  参数 ' + JSON.stringify(state.input).slice(0, 700)
+          : '',
+        typeof state.output === 'string' ? state.output.slice(-3500) : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+    if (event.type === 'error')
+      return (
+        '执行错误 · ' +
+        (event.error?.data?.message ||
+          event.error?.name ||
+          '请查看执行日志')
+      );
+    return '';
+  } catch {
+    return '';
+  }
 }
 
-function formatAgentLog(raw = '') {
-  return raw
-    .split('\n')
-    .map((line) => {
-      if (!line.startsWith('{')) return line;
-      try {
-        const event = JSON.parse(line);
-        const part = event.part || {};
-        if (event.type === 'text') return part.text || '';
-        if (event.type === 'tool_use') {
-          const state = part.state || {};
-          return [
-            '› ' +
-              (part.tool || '工具') +
-              (state.title ? ' · ' + state.title : ''),
-            typeof state.output === 'string' ? state.output.slice(-3500) : '',
-          ]
-            .filter(Boolean)
-            .join('\n');
-        }
-        if (event.type === 'error')
-          return (
-            '执行错误 · ' +
-            (event.error?.data?.message ||
-              event.error?.name ||
-              '请查看执行日志')
-          );
-        return '';
-      } catch {
-        return '';
-      }
-    })
-    .filter(Boolean)
-    .join('\n');
-}
-
-function ActivityConsole({ url, running, version, status }) {
-  const [logs, setLogs] = useState('');
+const ActivityConsole = memo(function ActivityConsole({ url, running, version, status, onTokens }) {
+  const [activity, setActivity] = useState(null);
   const [error, setError] = useState('');
   const screen = useRef(null);
-  const follow = useRef(true);
+  const cache = useRef(null);
+  const key = url + ':' + version;
+  const current = activity?.key === key ? activity : null;
+  const logs = current?.text || '';
   useEffect(() => {
     const controller = new AbortController();
     let timer;
+    if (cache.current?.key !== key) cache.current = { key, revisions: {}, output: {}, lines: new Map() };
+    const snapshot = cache.current;
     const read = async () => {
       try {
-        const data = await api(url, { signal: controller.signal });
-        if (!controller.signal.aborted) {
-          setLogs(
-            [formatAgentLog(data['agent.log']), data['pipeline.log']]
-              .filter(Boolean)
-              .join('\n'),
-          );
-          setError('');
+        const query = new URLSearchParams(snapshot.revisions).toString();
+        const data = await api(url + (query ? '?' + query : ''), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const files = Object.keys(data.revisions);
+        const changed = files.length !== Object.keys(snapshot.revisions).length ||
+          files.some((name) => data.revisions[name] !== snapshot.revisions[name]);
+        if (changed) {
+          for (const name of files) {
+            if (!(name in data)) continue;
+            if (name === 'agent.log') {
+              const nextLines = new Map();
+              snapshot.output[name] = data[name].split('\n').map((line) => {
+                const formatted = nextLines.get(line) ?? snapshot.lines.get(line) ?? formatAgentLine(line);
+                nextLines.set(line, formatted);
+                return formatted;
+              }).filter(Boolean).join('\n');
+              snapshot.lines = nextLines;
+            } else {
+              snapshot.output[name] = data[name];
+            }
+          }
+          snapshot.revisions = data.revisions;
+          const linesPerFile = Math.floor(180 / Math.max(1, files.length));
+          const charsPerFile = Math.floor(24_000 / Math.max(1, files.length));
+          let truncated = data.truncated;
+          const text = files.map((name) => {
+            const output = snapshot.output[name] || '';
+            const lines = output.slice(-charsPerFile).split('\n');
+            truncated ||= output.length > charsPerFile || lines.length > linesPerFile;
+            return lines.slice(-linesPerFile).join('\n');
+          }).filter(Boolean).join('\n');
+          setActivity({ key, files, text, truncated });
+          if ('tokens' in data || !files.includes('agent.log')) onTokens?.(data.tokens ?? null);
         }
+        setError('');
       } catch (failure) {
         if (!controller.signal.aborted) setError(failure.message);
       } finally {
         if (running && !controller.signal.aborted)
-          timer = setTimeout(read, 900);
+          timer = setTimeout(read, document.hidden ? 2500 : 900);
       }
     };
     read();
@@ -228,11 +313,10 @@ function ActivityConsole({ url, running, version, status }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [url, running, version]);
-  useEffect(() => {
-    if (follow.current && screen.current)
-      screen.current.scrollTop = screen.current.scrollHeight;
-  }, [logs]);
+  }, [url, running, key, onTokens]);
+  useLayoutEffect(() => {
+    if (screen.current) screen.current.scrollTop = screen.current.scrollHeight;
+  }, [key, logs, error]);
   return (
     <section className="terminal-panel activity-console">
       <div className="terminal-top">
@@ -240,17 +324,21 @@ function ActivityConsole({ url, running, version, status }) {
           <Terminal size={16} />
           <h2>Agent 执行日志</h2>
         </div>
-        <Status status={status} />
+        <div className="activity-controls">
+          {current?.files.map((name) => (
+            <a key={name} className="activity-download" href={'/api/' + url + '/' + name} download>
+              <ArrowDownToLine size={14} aria-hidden="true" />
+              {name === 'agent.log' ? '下载日志' : '下载流水线日志'}
+            </a>
+          ))}
+          <Status status={status} />
+        </div>
       </div>
+      {current?.truncated ? <p className="activity-notice">此处显示最新输出，完整记录可下载。</p> : null}
       <pre
         ref={screen}
         aria-label="Agent 执行日志"
         tabIndex={0}
-        onScroll={(event) => {
-          const pane = event.currentTarget;
-          follow.current =
-            pane.scrollHeight - pane.clientHeight - pane.scrollTop < 24;
-        }}
       >
         {error ||
           logs ||
@@ -260,7 +348,7 @@ function ActivityConsole({ url, running, version, status }) {
       </pre>
     </section>
   );
-}
+});
 
 function TextPreview({ url }) {
   const [state, setState] = useState({ loading: true });
@@ -278,7 +366,7 @@ function TextPreview({ url }) {
   return <pre className="artifact-preview">{state.text}</pre>;
 }
 
-function Artifacts({ base, stage, files, source }) {
+function Artifacts({ base, stage, files, source, intermediateTools }) {
   const [selected, setSelected] = useState(null);
   const [zoom, setZoom] = useState(null);
   const headingId = useId();
@@ -297,7 +385,7 @@ function Artifacts({ base, stage, files, source }) {
   ];
   const url = (group, name) =>
     base + '/files/' + group + '/' + encodeURIComponent(name);
-  if (!entries.length && !images.length)
+  if (!entries.length && !images.length && !intermediateTools)
     return (
       <section className="flow-section">
         <p>暂无可查看的产物。</p>
@@ -305,7 +393,10 @@ function Artifacts({ base, stage, files, source }) {
     );
   return (
     <section className="flow-section" aria-labelledby={headingId}>
-      <h2 id={headingId}>产物与比对</h2>
+      <div className="artifacts-toolbar">
+        <h2 id={headingId}>产物与比对</h2>
+        {intermediateTools}
+      </div>
       {images.length ? (
         <div className="diagram-grid">
           {images.map(([group, name]) => {
@@ -439,25 +530,26 @@ function Clarification({ questions, onSubmit, busy }) {
   );
 }
 
-function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
+function NodeSettings({ node, stage, skills, busy, save, formId }) {
   if (node.status === 'done')
     return (
       <section className="flow-section node-settings-summary">
         <div className="node-settings-heading">
-          <h2>节点配置</h2>
+          <h2>{stage === 'word' ? '转换设置' : '节点配置'}</h2>
           <Status status={node.status} />
         </div>
-        {stage === 'word' ? <p>已使用 WD2MD 生成 Markdown。</p> : null}
+        {stage === 'word' ? <p>Markdown 已生成，可进入产物比对。</p> : null}
       </section>
     );
   return (
     <form
+      id={formId}
       className="flow-section form"
       onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
         const body = {
-          skill: fields.get('skill'),
+          skill: stage === 'word' ? 'wd2md' : fields.get('skill'),
           prompt: fields.get('prompt'),
         };
         if (stage === 'release') body.pipeline = fields.get('pipeline');
@@ -465,7 +557,7 @@ function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
       }}
     >
       <div className="node-settings-heading">
-        <h2>节点配置</h2>
+        <h2>{stage === 'word' ? '转换设置' : '节点配置'}</h2>
         <Status status={node.status} />
       </div>
       {node.error ? (
@@ -473,14 +565,9 @@ function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
           {node.error}
         </p>
       ) : null}
-      <label className="field">
-        执行技能
-        {stage === 'word' ? (
-          <>
-            <strong className="locked-skill">WD2MD</strong>
-            <input type="hidden" name="skill" value="wd2md" />
-          </>
-        ) : (
+      {stage !== 'word' ? (
+        <label className="field">
+          执行技能
           <Select
             name="skill"
             label="执行技能"
@@ -493,10 +580,12 @@ function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
               text: skill.name,
             }))}
           />
-        )}
-      </label>
+        </label>
+      ) : (
+        <p>上传 Word 后可直接开始转换。只有需要特殊处理时才填写补充说明。</p>
+      )}
       <label className="field">
-        {stage === 'release' ? '流水线执行计划' : '给 Agent 的补充说明'}
+        {stage === 'release' ? '流水线执行计划' : '补充说明（可选）'}
         <textarea
           name="prompt"
           rows={stage === 'release' ? 4 : 2}
@@ -530,22 +619,6 @@ function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
         <Button disabled={busy} type="submit" value="save">
           保存配置
         </Button>
-        {node.status === 'running' ? (
-          <Button type="button" onClick={stop}>
-            <Square size={14} />
-            停止执行
-          </Button>
-        ) : node.status !== 'question' ? (
-          <Button
-            disabled={busy || !run}
-            kind="primary"
-            type="submit"
-            value="run"
-          >
-            <Play size={15} />
-            {stage === 'release' ? '运行出包、部署与 IT' : '执行节点'}
-          </Button>
-        ) : null}
       </div>
     </form>
   );
@@ -553,16 +626,32 @@ function NodeSettings({ node, stage, skills, busy, save, run, stop }) {
 
 function WordPipeline({
   sourceReady,
+  node,
   status,
   reviewed,
+  triage,
+  base,
   upload,
   settings,
   compare,
   complete,
+  execution,
 }) {
   const [expanded, setExpanded] = useState(null);
   const id = useId();
   const converted = status === 'done';
+  const files = node.files || [];
+  const inspecting = !converted && (!node.wd2md_phase || node.wd2md_phase === 'prepare');
+  const waitingForTriage = Boolean(triage);
+  const classifying = Boolean(node.triagePending) || waitingForTriage;
+  const inspectionTone = inspecting ? status : 'done';
+  const triageTone = classifying ? status : inspecting ? 'pending' : 'done';
+  const conversionTone = inspecting || classifying ? 'pending' : status;
+
+  useEffect(() => {
+    if (waitingForTriage) setExpanded('triage');
+  }, [waitingForTriage]);
+
   const nodes = [
     {
       key: 'input',
@@ -574,11 +663,62 @@ function WordPipeline({
     },
     {
       key: 'settings',
-      title: '节点配置与运行',
-      label: LABELS[status] || LABELS.pending,
+      title: '转换设置',
+      label: sourceReady ? '补充说明' : '等待文档',
       icon: Play,
-      tone: status === 'pending' && sourceReady ? 'ready' : status,
+      tone: sourceReady ? 'ready' : 'pending',
       detail: settings,
+    },
+    {
+      key: 'inspect',
+      title: '文档体检',
+      label: inspecting ? (status === 'failed' ? '体检失败' : LABELS[status]) : '已完成',
+      icon: FileSearch,
+      tone: inspectionTone,
+      detail: (
+        <section className="flow-section">
+          <h3>提取文档内容</h3>
+          <p>拆解 Word 正文和图片，检查可能遗漏的图形，并提取术语。</p>
+          {files.includes('stage1-report.md') ? (
+            <a className="button secondary" download href={'/api/' + base + '/files/word/stage1-report.md'}>
+              下载体检报告
+            </a>
+          ) : null}
+        </section>
+      ),
+    },
+    {
+      key: 'triage',
+      title: '图片分流',
+      label: waitingForTriage ? '待确认' : classifying ? LABELS[status] : inspecting ? '待体检' : '已通过',
+      icon: ListChecks,
+      tone: triageTone,
+      detail: triage || (
+        <section className="flow-section">
+          <h3>选择图片分类</h3>
+          <p>{classifying ? 'Agent 正在处理交给它判断的图片。' : inspecting
+            ? '体检提取出图片后，可以逐图选择分类或交给 Agent。'
+            : '分流已通过。没有图片时会直接进入图文转换。'}</p>
+        </section>
+      ),
+    },
+    {
+      key: 'convert',
+      title: '图文转换',
+      label: LABELS[conversionTone],
+      icon: Images,
+      tone: conversionTone,
+      detail: (
+        <section className="flow-section">
+          <h3>生成 Markdown 和图形产物</h3>
+          <p>Agent 按分类转写流程图、时序图和界面规约，并生成 Markdown 和验收报告。</p>
+          {files.includes('review_report.md') ? (
+            <a className="button secondary" download href={'/api/' + base + '/files/word/review_report.md'}>
+              下载验收报告
+            </a>
+          ) : null}
+        </section>
+      ),
     },
     {
       key: 'compare',
@@ -603,7 +743,7 @@ function WordPipeline({
         <WorkflowIcon size={16} />
         <h2>Pipeline</h2>
       </header>
-      <ol className="pipeline-track" role="list">
+      <ol className="pipeline-track" role="list" style={{ '--step-count': nodes.length }}>
         {nodes.map(
           ({ key, title, label, icon: Icon, tone, action, detail }, index) => (
             <li
@@ -613,7 +753,7 @@ function WordPipeline({
               style={{ '--anchor': index }}
               data-tone={tone}
               data-link={
-                tone === 'done' ? nodes[index + 1]?.tone || 'done' : 'pending'
+                tone === 'done' || nodes[index + 1]?.tone === 'done' ? nodes[index + 1]?.tone || 'done' : 'pending'
               }
             >
               <button
@@ -640,6 +780,9 @@ function WordPipeline({
                   <ChevronDown className="pipeline-chevron" size={15} />
                 )}
               </button>
+              {index < nodes.length - 1 ? (
+                <span className="pipeline-line" aria-hidden="true" />
+              ) : null}
               {detail ? (
                 <div
                   id={id + '-' + key}
@@ -648,9 +791,7 @@ function WordPipeline({
                   inert={expanded !== key}
                 >
                   <div className="pipeline-detail-inner">
-                    <div className="pipeline-detail-panel">
-                      {detail}
-                    </div>
+                    <div className="pipeline-detail-panel">{detail}</div>
                   </div>
                 </div>
               ) : null}
@@ -658,6 +799,216 @@ function WordPipeline({
           ),
         )}
       </ol>
+      {execution}
+    </section>
+  );
+}
+
+function formatDuration(seconds) {
+  const elapsed = Math.max(0, Math.floor(seconds || 0));
+  return elapsed < 60
+    ? elapsed + ' 秒'
+    : Math.floor(elapsed / 60) + ' 分 ' + (elapsed % 60) + ' 秒';
+}
+
+const TRIAGE_ROUTES = [
+  { value: 'auto', text: '交给 Agent 判断' },
+  { value: 'fast', text: '普通技术图 / 流程图' },
+  { value: 'seq', text: '时序图' },
+  { value: 'dense', text: '复杂架构 / 高密度图' },
+  { value: 'ui', text: '软件界面截图' },
+  { value: 'skip', text: '装饰图 / 跳过' },
+];
+
+function ImageTriage({ images, base, runId, busy, submit }) {
+  const [choices, setChoices] = useState({});
+  const [uncertainOnly, setUncertainOnly] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [index, setIndex] = useState(0);
+  const imageUrl = (id) =>
+    '/api/' + base + '/word/triage-image/' + id + '?run=' + runId;
+  const visible = uncertainOnly ? images.filter((image) => image.suggested === 'auto') : images;
+  const position = Math.min(index, visible.length - 1);
+  const current = visible[position];
+  return (
+    <section className="image-triage">
+      <h3>确认图片分流</h3>
+      <p>可逐张调整建议分类，也可以把拿不准的图交给 Agent。</p>
+      {current ? (
+        <div className="triage-viewer">
+          <header className="triage-pagination">
+            <Button disabled={position === 0} onClick={() => setIndex(position - 1)}>
+              <ChevronLeft aria-hidden="true" size={16} /> 上一张
+            </Button>
+            <span role="status">第 {position + 1} 张 / 共 {visible.length} 张</span>
+            <Button disabled={position === visible.length - 1} onClick={() => setIndex(position + 1)}>
+              下一张 <ChevronRight aria-hidden="true" size={16} />
+            </Button>
+          </header>
+          <article className="triage-image">
+            {current.preview ? (
+              <button type="button" className="triage-thumbnail" onClick={() => setPreview(current.id)}
+                aria-label={'查看图片 ' + current.id}>
+                <img key={current.id} src={imageUrl(current.id)} alt={current.id} />
+              </button>
+            ) : <div className="triage-thumbnail">暂无可识别的图片</div>}
+            <strong>{current.id}</strong>
+            <div className="triage-description">
+              <small title={current.context}>{current.context || '暂无图题说明'}</small>
+              {current.status === 'need_convert' ? <small>源图片需要转换，请在验收时核对。</small> : null}
+            </div>
+            <Select label={current.id + ' 的分类'} items={TRIAGE_ROUTES}
+              value={choices[current.id] ?? current.suggested} disabled={busy}
+              onValueChange={(route) => setChoices((previous) => ({ ...previous, [current.id]: route }))} />
+          </article>
+        </div>
+      ) : <p>当前没有待判断图片。</p>}
+      <div className="triage-actions">
+        <a className="button secondary" download href={'/api/' + base + '/files/word/stage1-report.md'}>
+          下载体检报告
+        </a>
+        <Button aria-pressed={uncertainOnly} onClick={() => {
+          setUncertainOnly(!uncertainOnly);
+          setIndex(0);
+        }}>
+          {uncertainOnly ? '取消待判断筛选' : '只看待判断图片'}
+        </Button>
+        <Button disabled={busy} onClick={() => submit(Object.fromEntries(images.map(({ id }) => [id, 'auto'])))}>
+          全部交给 Agent
+        </Button>
+        <Button kind="primary" disabled={busy} onClick={() => submit(Object.fromEntries(
+          images.map(({ id, suggested }) => [id, choices[id] ?? suggested]),
+        ))}>
+          确认并继续
+        </Button>
+      </div>
+      {preview ? (
+        <Modal title={'图片 ' + preview} close={() => setPreview(null)}>
+          <img className="triage-preview" src={imageUrl(preview)} alt={preview} />
+        </Modal>
+      ) : null}
+    </section>
+  );
+}
+
+function ExecutionCard({
+  node,
+  canRun,
+  busy,
+  formId,
+  base,
+  stage,
+  liveTokens,
+  stop,
+  answer,
+  uploadReview,
+}) {
+  const history = node.attempts || [];
+  const running = node.status === 'running';
+  const elapsed = history.reduce(
+    (sum, attempt) =>
+      sum +
+      Math.max(
+        0,
+        (attempt.ended || (running ? Date.now() / 1000 : attempt.started)) -
+          attempt.started,
+      ),
+    0,
+  );
+  const counts = history
+    .map((attempt) => attempt.tokens)
+    .filter((value) => value != null);
+  if (running && liveTokens != null) counts.push(liveTokens);
+  const tokens = counts.length
+    ? counts.reduce((a, b) => a + b, 0).toLocaleString()
+    : '—';
+  const [showHistory, setShowHistory] = useState(false);
+  return (
+    <section className="run-card">
+      <div className="run-card-bar">
+        <Status status={node.status} />
+        <span>
+          耗时 <strong>{formatDuration(elapsed)}</strong>
+        </span>
+        <span>
+          Token <strong>{tokens}</strong>
+        </span>
+        <Button
+          onClick={() => setShowHistory((value) => !value)}
+          aria-expanded={showHistory}
+        >
+          执行记录 · {history.length}
+        </Button>
+        {running ? (
+          <Button onClick={stop}>
+            <Square size={14} />
+            停止执行
+          </Button>
+        ) : node.status !== 'done' && node.status !== 'question' && !node.triageImages ? (
+          <Button
+            kind="primary"
+            type="submit"
+            form={formId}
+            value="run"
+            disabled={!canRun}
+          >
+            <Play size={14} />
+            {stage === 'word' ? '开始转换' : '执行节点'}
+          </Button>
+        ) : null}
+      </div>
+      {showHistory ? (
+        <ol className="run-history">
+          {history.length ? (
+            [...history].reverse().map((attempt) => (
+              <li key={attempt.log}>
+                <time>{new Date(attempt.started * 1000).toLocaleString()}</time>
+                <Status
+                  status={attempt.status || (running ? 'running' : 'failed')}
+                />
+                {formatDuration(
+                  (attempt.ended ||
+                    (running ? Date.now() / 1000 : attempt.started)) -
+                    attempt.started,
+                )}
+                <span>{attempt.tokens?.toLocaleString() || '—'} Token</span>
+                {attempt.ended ? (
+                  <a
+                    className="button secondary"
+                    href={
+                      '/api/' + base + '/files/' + stage + '/' + attempt.log
+                    }
+                    download
+                  >
+                    下载执行日志
+                  </a>
+                ) : null}
+              </li>
+            ))
+          ) : (
+            <li>还没有执行记录。</li>
+          )}
+        </ol>
+      ) : null}
+      {node.status === 'question' && !node.triageImages ? (
+        <>
+          {stage === 'word' && (node.files || []).includes('visual-queue.md') ? (
+            <label className="field">
+              上传视觉回复 ZIP
+              <input type="file" accept=".zip" disabled={busy} onChange={(event) => {
+                const file = event.target.files[0];
+                event.target.value = '';
+                if (file) uploadReview('visual-replies', file);
+              }} />
+            </label>
+          ) : null}
+          <Clarification
+            questions={node.questions}
+            busy={busy}
+            onSubmit={answer}
+          />
+        </>
+      ) : null}
     </section>
   );
 }
@@ -684,8 +1035,9 @@ export function WorkflowPage({
   protect,
   navigate,
   notify,
-  terminalProps,
 }) {
+  const formId = useId();
+  const [liveTokens, setLiveTokens] = useState(null);
   const [workflow, setWorkflow] = useState(null);
   const [skills, setSkills] = useState([]);
   const [working, setWorking] = useState(false);
@@ -708,10 +1060,15 @@ export function WorkflowPage({
     const controller = new AbortController();
     let timer;
     let stopped = false;
+    let previousState;
     const refresh = async () => {
       try {
         const value = await api(base, { signal: controller.signal });
-        if (!stopped) setWorkflow(value);
+        const serialized = JSON.stringify(value);
+        if (!stopped && serialized !== previousState) {
+          previousState = serialized;
+          setWorkflow(value);
+        }
         if (!stopped && value.busy) timer = setTimeout(refresh, 1000);
       } catch (error) {
         if (!controller.signal.aborted) report(error.message);
@@ -777,27 +1134,44 @@ export function WorkflowPage({
     });
   const openWordReview = () => setTab('artifacts');
   const settings = node ? (
-    <>
-      <NodeSettings
-        key={node.skill + ':' + skills.length}
-        node={node}
-        stage={page}
-        skills={skills}
-        busy={busy}
-        run={canRun}
-        save={save}
-        stop={() => action(() => post('stop'))}
-      />
-      {jobState === 'question' ? (
-        <Clarification
-          questions={node.questions}
-          busy={busy}
-          onSubmit={(responses) =>
-            action(() => post(page + '/run', { responses }))
-          }
-        />
-      ) : null}
-    </>
+    <NodeSettings
+      key={node.skill + ':' + skills.length}
+      node={node}
+      stage={page}
+      skills={skills}
+      busy={busy}
+      save={save}
+      formId={formId}
+    />
+  ) : null;
+  const execution = node ? (
+    <ExecutionCard
+      node={node}
+      canRun={canRun}
+      busy={busy}
+      formId={formId}
+      base={base}
+      stage={page}
+      liveTokens={liveTokens}
+      stop={() => action(() => post('stop'))}
+      uploadReview={(target, file) =>
+        action(async () =>
+          setWorkflow(
+            await api(base + '/word/' + target, {
+              method: 'PUT',
+              raw: true,
+              body: file,
+            }),
+          ),
+        )
+      }
+      answer={(responses) =>
+        action(() => {
+          setLiveTokens(null);
+          return post(page + '/run', { responses });
+        })
+      }
+    />
   ) : null;
   const upload =
     node && page === 'word' ? (
@@ -983,47 +1357,37 @@ export function WorkflowPage({
                   <WordPipeline
                     sourceReady={workflow.source}
                     status={jobState}
+                    node={node}
+                    base={base}
+                    triage={node.triageImages?.length ? (
+                      <ImageTriage key={workflow.runId} images={node.triageImages} base={base}
+                        runId={workflow.runId} busy={busy} submit={(triage) => action(() => {
+                          setLiveTokens(null);
+                          return post('word/run', { triage });
+                        })} />
+                    ) : null}
                     reviewed={Boolean(review)}
                     upload={upload}
                     settings={settings}
                     compare={openWordReview}
                     complete={() => navigate('develop')}
+                    execution={execution}
                   />
                 ) : (
-                  settings
+                  <>
+                    {settings}
+                    {execution}
+                  </>
                 )}
                 <ActivityConsole
                   url={base + '/activity/' + page}
                   running={jobState === 'running'}
                   version={workflow.runId}
                   status={jobState}
+                  onTokens={setLiveTokens}
                 />
               </Tab>
               <Tab value="artifacts" active={tab === 'artifacts'}>
-                {page === 'word' && workflow.source ? (
-                  <section className="flow-section intermediate-panel">
-                    <div>
-                      <h2>中间产物</h2>
-                      <p>
-                        {node.intermediate?.files || 0} 个文件 ·{' '}
-                        {formatBytes(node.intermediate?.bytes || 0)}
-                      </p>
-                      {node.skill === 'wd2md' && jobState !== 'done' ? (
-                        <p>WD2MD 转换完成后可清理。</p>
-                      ) : null}
-                    </div>
-                    <DeleteButton
-                      label="删除中间产物"
-                      detail="删除本次转换的中间产物，原文、比对文件和交付产物会保留。"
-                      disabled={
-                        busy ||
-                        !node.intermediate?.files ||
-                        (node.skill === 'wd2md' && jobState !== 'done')
-                      }
-                      onDelete={() => post('word/clear-intermediate')}
-                    />
-                  </section>
-                ) : null}
                 {page === 'word' && jobState === 'done' && !node.pdfReady ? (
                   <section className="flow-section">
                     <h2>原文 PDF</h2>
@@ -1060,6 +1424,23 @@ export function WorkflowPage({
                     <WordComparison
                       base={base}
                       digest={workflow.runId}
+                      revision={workflow.wordRevision}
+                      issues={workflow.revisionIssues || []}
+                      umlFiles={(node.files || []).filter((name) => /^F[0-9]+\.puml$/.test(name))}
+                      sourceImages={(node.files || []).filter((name) => IMAGES.test(name))}
+                      revising={workflow.revising}
+                      onRevision={async (operation, payload) => {
+                        setWorking(true);
+                        try {
+                          await post('word/revisions/' + operation, { ...payload, run: workflow.runId });
+                          return true;
+                        } catch (error) {
+                          notify(error.message);
+                          return false;
+                        } finally {
+                          setWorking(false);
+                        }
+                      }}
                       confirmed={review}
                       busy={busy}
                       onConfirm={(notes) =>
@@ -1073,6 +1454,20 @@ export function WorkflowPage({
                   stage={page}
                   files={node.files}
                   source={page === 'word' ? workflow.sourceFiles : []}
+                  intermediateTools={page === 'word' && workflow.source ? (
+                    <div className="intermediate-tools">
+                      <span>
+                        中间产物 · {node.intermediate?.files || 0} 个文件 · {formatBytes(node.intermediate?.bytes || 0)}
+                        {node.skill === 'wd2md' && jobState !== 'done' ? ' · 转换完成后可清理' : ''}
+                      </span>
+                      <DeleteButton
+                        label="删除中间产物"
+                        detail="删除本次转换的中间产物，原文、比对文件和交付产物会保留。"
+                        disabled={busy || !node.intermediate?.files || (node.skill === 'wd2md' && jobState !== 'done')}
+                        onDelete={() => post('word/clear-intermediate')}
+                      />
+                    </div>
+                  ) : null}
                 />
               </Tab>
             </Tabs>
@@ -1158,7 +1553,6 @@ export function WorkflowPage({
             status="running"
           />
         ) : null}
-        <Collapsible terminalProps={terminalProps} />
       </NodeContainer>
     </>
   );

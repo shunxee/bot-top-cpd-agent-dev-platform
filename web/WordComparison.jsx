@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from './api';
-import { Button } from './ui';
+import { Button, Modal, Switch } from './ui';
 
 GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -51,15 +51,168 @@ function PdfPage({ document, number, scrollRoot }) {
     };
   }, [document, number, scrollRoot]);
   return (
-    <div ref={element} className="pdf-page" style={{ aspectRatio: ratio }}>
+    <div ref={element} className="pdf-page" data-page={number} style={{ aspectRatio: ratio }}>
       <canvas ref={canvas} aria-label={'PDF 第 ' + number + ' 页'} />
     </div>
+  );
+}
+
+const REVISION_LABELS = {
+  pending: '待生成',
+  question: '需要补充',
+  error: '生成失败',
+  draft: '待确认',
+  accepted: '已接受',
+  rejected: '已驳回',
+  stale: '位置已变化',
+};
+
+function RevisionDiff({ before, after }) {
+  let start = 0;
+  let end = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  while (end < before.length - start && end < after.length - start &&
+    before[before.length - end - 1] === after[after.length - end - 1]) end++;
+  return (
+    <div className="revision-diff">
+      {[[before, '原版本'], [after, '修订稿']].map(([text, label]) => (
+        <div key={label}>
+          <strong>{label}</strong>
+          <pre>{text.slice(0, start)}<mark>{text.slice(start, text.length - end)}</mark>{text.slice(text.length - end)}</pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function readEvidence(file) {
+  if (!file?.size) return Promise.resolve(null);
+  if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 1024 * 1024)
+    return Promise.reject(new Error('请上传不超过 1 MiB 的 PNG 或 JPEG'));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('无法读取截图'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function RevisionEditor({ target, busy, close, submit }) {
+  const [error, setError] = useState('');
+  const edit = Boolean(target.id);
+  return (
+    <Modal title={edit ? '补充修改说明' : '提出修改'} close={close}>
+      <form className="form" onSubmit={async (event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const page = fields.get('page');
+        try {
+          setError('');
+          const evidence = await readEvidence(fields.get('evidence'));
+          const payload = { feedback: fields.get('feedback'), page: page ? Number(page) : null, evidence };
+          const { kind, name, start, before } = target;
+          const ok = await submit(edit ? 'update' : 'add', edit
+            ? { ...payload, id: target.id } : { ...payload, kind, name, start, before });
+          if (ok) close();
+        } catch (failure) {
+          setError(failure.message);
+        }
+      }}>
+        {target.name ? <strong>{target.name}</strong> : <pre className="revision-excerpt">{target.before}</pre>}
+        {target.original ? <img className="revision-original" src={target.original} alt="对应原图" /> : null}
+        {target.message ? <p role="status">{target.message}</p> : null}
+        <label className="field">
+          修改说明
+          <textarea name="feedback" required rows={4} maxLength={4000}
+            defaultValue={target.feedback || ''}
+            placeholder={target.kind === 'uml' ? '例如：超时分支应返回等待状态。' : '指出哪里有问题，或直接贴出正确内容。'} />
+        </label>
+        <label className="field">
+          原文 PDF 页码（可选）
+          <input name="page" type="number" min="1" max="10000" defaultValue={target.page || ''} />
+        </label>
+        <label className="field">
+          补充截图（可选，PNG 或 JPEG，最多 1 MiB）
+          <input name="evidence" type="file" accept="image/png,image/jpeg" />
+        </label>
+        {error ? <p role="alert">{error}</p> : null}
+        <div className="flow-actions"><Button kind="primary" disabled={busy}>保存到待修订清单</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, edit, showPage }) {
+  const [opened, setOpened] = useState(null);
+  const pending = issues.some((issue) => issue.status === 'pending');
+  return (
+    <section className="revision-list" aria-labelledby="revision-list-title">
+      <div className="review-toolbar">
+        <h3 id="revision-list-title">待修订清单</h3>
+        {!confirmed ? (
+          <Button kind="primary" disabled={busy || !pending} onClick={() => submit('generate', {})}>
+            {revising ? 'Agent 正在生成修订稿…' : '生成修订稿'}
+          </Button>
+        ) : null}
+      </div>
+      {!issues.length ? <p>在段落、表格或 UML 图号旁发起修订，完成后再确认比对。</p> : null}
+      {issues.map((issue) => {
+        const { id, status, kind, before, after, feedback, message, page } = issue;
+        const resolved = status === 'accepted' || status === 'rejected';
+        const image = (variant) => '/api/' + base + '/word/revision-image/' + id + '/' + variant + '?run=' + runId;
+        const figures = [
+          ['source', '原图', issue.sourceImage],
+          ['evidence', '审阅截图', issue.evidence],
+          ['before', '原 UML', issue.beforeRendered],
+          ['after', '修订 UML', issue.rendered],
+        ].filter(([, , visible]) => visible);
+        return (
+          <article key={id} className="revision-issue">
+            <button type="button" className="revision-issue-trigger" aria-expanded={opened === id}
+              onClick={() => setOpened(opened === id ? null : id)}>
+              <strong>{issue.name || (kind === 'table' ? '表格' : '文本段落')}</strong>
+              <span>{feedback}</span><small>{REVISION_LABELS[status]}</small>
+            </button>
+            {opened === id ? (
+              <div className="revision-issue-detail">
+                {page ? <Button onClick={() => showPage(page)}>查看原文第 {page} 页</Button> : null}
+                {message ? <p role="status">{message}</p> : null}
+                {figures.length ? <div className="revision-figures">
+                  {figures.map(([variant, label]) => <figure key={variant}>
+                    <a href={image(variant)} target="_blank" rel="noreferrer"><img src={image(variant)} alt={label} /></a>
+                    <figcaption>{label}</figcaption>
+                  </figure>)}
+                </div> : null}
+                {kind === 'uml' && after && !issue.rendered ? (
+                  <p>已检查 PlantUML 源码结构。部署机安装 PlantUML 后可查看渲染比对。</p>
+                ) : null}
+                {after ? <RevisionDiff before={before} after={after} /> : <pre className="revision-excerpt">{before}</pre>}
+                {!resolved && !confirmed ? (
+                  <div className="flow-actions">
+                    {status === 'draft' ? <Button kind="primary" disabled={busy}
+                      onClick={() => submit('accept', { id })}>接受修订</Button> : null}
+                    {status !== 'stale' ? <Button disabled={busy} onClick={() => edit(issue)}>补充说明</Button> : null}
+                    <Button disabled={busy} onClick={() => submit('reject', { id })}>驳回</Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </article>
+        );
+      })}
+    </section>
   );
 }
 
 export default function WordComparison({
   base,
   digest,
+  revision,
+  issues,
+  umlFiles,
+  sourceImages,
+  revising,
+  onRevision,
   confirmed,
   busy,
   onConfirm,
@@ -70,8 +223,33 @@ export default function WordComparison({
   const [mode, setMode] = useState('render');
   const [pdf, setPdf] = useState(null);
   const [pdfError, setPdfError] = useState('');
-  const [content, setContent] = useState(null);
+  const [markdown, setMarkdown] = useState(null);
+  const version = digest + '/' + (revision || 'initial');
+  const content = markdown?.version === version ? markdown.text : null;
   const [mdError, setMdError] = useState('');
+  const [target, setTarget] = useState(null);
+  const components = useMemo(() => {
+    const annotate = (Tag, kind) => ({ node, children }) => {
+      const { start, end } = node.position || {};
+      const before = start && end ? content.slice(start.offset, end.offset) : '';
+      const canRevise = !confirmed && before && !before.startsWith('![') && !before.includes('](./diagrams/');
+      return (
+        <div className="revision-block">
+          <Tag>{children}</Tag>
+          {canRevise ? <button type="button" className="revision-link" onClick={() => setTarget({
+            before, start: new TextEncoder().encode(content.slice(0, start.offset)).length, kind,
+          })}>提出修改</button> : null}
+        </div>
+      );
+    };
+    return {
+      p: annotate('p', 'text'),
+      table: annotate('table', 'table'),
+      img: ({ alt }) => <span>{alt || '图片见节点产物'}</span>,
+      a: ({ children }) => <span>{children}</span>,
+    };
+  }, [confirmed, content]);
+  const unresolved = issues.some(({ status }) => status !== 'accepted' && status !== 'rejected');
   const pdfUrl = '/api/' + base + '/files/input/source.pdf?preview=1';
   useEffect(() => {
     setPdfError('');
@@ -95,12 +273,14 @@ export default function WordComparison({
     api(base + '/files/word/requirements.md?preview=1', {
       signal: controller.signal,
     })
-      .then(({ text }) => setContent(text))
+      .then(({ text }) => {
+      if (!controller.signal.aborted) setMarkdown({ version, text });
+    })
       .catch((error) => {
         if (!controller.signal.aborted) setMdError(error.message);
       });
     return () => controller.abort();
-  }, [base, digest]);
+  }, [base, version]);
   useEffect(() => {
     if (!sync) return;
     const panes = [left.current, right.current];
@@ -134,14 +314,7 @@ export default function WordComparison({
             可单栏微调，也可拖动任一栏的滚动条。
           </p>
         </div>
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={sync}
-            onChange={(event) => setSync(event.target.checked)}
-          />
-          同步滚动
-        </label>
+        <Switch checked={sync} onCheckedChange={setSync}>同步滚动</Switch>
       </div>
       <div className="review-panes">
         <div>
@@ -211,10 +384,7 @@ export default function WordComparison({
               <Markdown
                 remarkPlugins={[remarkGfm]}
                 skipHtml
-                components={{
-                  img: ({ alt }) => <span>{alt || '图片见节点产物'}</span>,
-                  a: ({ children }) => <span>{children}</span>,
-                }}
+                components={components}
               >
                 {content}
               </Markdown>
@@ -222,6 +392,32 @@ export default function WordComparison({
           </div>
         </div>
       </div>
+      {!confirmed && umlFiles.length ? (
+        <div className="revision-uml">
+          <strong>按图号修订 UML</strong>
+          {umlFiles.map((name) => {
+            const id = name.slice(0, -5);
+            const original = sourceImages.find((file) => file.startsWith('wd2md-' + id + '.'));
+            return (
+              <Button key={name} disabled={busy} onClick={() => setTarget({
+                kind: 'uml', name,
+                original: original ? '/api/' + base + '/files/word/' + encodeURIComponent(original) + '?preview=1' : null,
+              })}>修订 {id}</Button>
+            );
+          })}
+        </div>
+      ) : null}
+      <RevisionList issues={issues} base={base} runId={digest} busy={busy}
+        revising={revising} confirmed={confirmed} submit={onRevision} edit={setTarget}
+        showPage={(page) => {
+          const pane = left.current;
+          const element = pane.querySelector('[data-page="' + page + '"]');
+          if (element) {
+            pane.scrollTop += element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+            pane.focus({ preventScroll: true });
+          }
+        }} />
+      {target ? <RevisionEditor target={target} busy={busy} close={() => setTarget(null)} submit={onRevision} /> : null}
       {confirmed ? (
         <p className="review-confirmed">
           已确认比对。这份 Markdown 和下方备注将传给 CPD 自动开发节点。
@@ -242,7 +438,7 @@ export default function WordComparison({
           <div>
             <Button
               kind="primary"
-              disabled={busy || !pdf || content === null || Boolean(mdError)}
+              disabled={busy || unresolved || !pdf || content === null || Boolean(mdError)}
             >
               确认比对并交给 CPD 开发
             </Button>

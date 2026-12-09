@@ -16,26 +16,29 @@ const blankProfile = () => ({
   testPath: '',
 });
 
-export function ModelForm({ state, onSave, close }) {
+export function ModelForm({ source, onSave, close }) {
+  const id = source?.id || 'new';
+  const [name, setName] = useState(source?.name || '');
+  const builtin = id === 'starmind';
   const [key, setKey] = useState('');
-  const [baseURL, setBaseURL] = useState(state.baseURL);
-  const [model, setModel] = useState(state.model);
+  const [baseURL, setBaseURL] = useState(source?.baseURL || '');
+  const [model, setModel] = useState(source?.model || '');
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        onSave({ key, baseURL, model });
+        onSave({ id, name, key, baseURL, model });
       }}
       className="form"
     >
       <div className="provider-box">
         <IconTile icon={Cpu} />
         <div>
-          <strong>StarMind</strong>
+          <strong>{source?.name || '新模型源'}</strong>
           <small>OpenAI-compatible · Chat Completions</small>
         </div>
-        <Status ready={state.hasKey}>
-          {state.hasKey ? '已配置' : '待配置'}
+        <Status ready={source?.hasKey}>
+          {source?.hasKey ? '已配置' : '待配置'}
         </Status>
       </div>
       <Field
@@ -45,26 +48,43 @@ export function ModelForm({ state, onSave, close }) {
         value={baseURL}
         onChange={(event) => setBaseURL(event.target.value)}
       />
-      <label className="field">
-        <span>默认模型</span>
-        <Select
-          label="默认模型"
-          value={model}
-          onValueChange={setModel}
-          items={['GLM5.3-Flash', 'deepseek', 'any'].map((value) => ({
-            value,
-            text: value,
-          }))}
+      {!builtin ? (
+        <Field
+          label="模型源名称"
+          value={name}
+          required
+          onChange={(event) => setName(event.target.value)}
         />
-      </label>
+      ) : null}
+      {builtin ? (
+        <label className="field">
+          <span>默认模型</span>
+          <Select
+            label="默认模型"
+            value={model}
+            onValueChange={setModel}
+            items={['GLM5.3-Flash', 'deepseek', 'any'].map((value) => ({
+              value,
+              text: value,
+            }))}
+          />
+        </label>
+      ) : (
+        <Field
+          label="模型 ID"
+          value={model}
+          required
+          onChange={(event) => setModel(event.target.value)}
+        />
+      )}
       <Field
-        label="ModelGate API Key"
+        label="API Key"
         type="password"
         autoComplete="off"
-        required={!state.hasKey}
+        required={!source?.hasKey}
         value={key}
         placeholder={
-          state.hasKey ? '留空以沿用已保存的密钥' : '输入公司内部 API Key'
+          source?.hasKey ? '留空以沿用已保存的密钥' : '输入公司内部 API Key'
         }
         onChange={(event) => setKey(event.target.value)}
       />

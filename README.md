@@ -38,7 +38,7 @@ cd bot_and_top_cpd_agent_develop_platform
 
 - `web/` 为 React 工作台、响应式样式和 xterm.js 前端。
 - `server.py` 为 Python/SQLite API 及 PTY 管理，`modelgate.py` 为流式转发和重试。
-- `skills/` 包含 WD2MD、SDFS2 软件设计文档转 Markdown、CPD 开发与出包部署技能。
+- `skills/` 包含 WD2MD（SDFS2 Word 转 Markdown）、CPD 开发与出包部署技能。
 - `docs/` 用于本地用户文件，业务仓库及业务命令由现场配置提供。
 
 有网络的构建机使用 Node.js 20.19+ 或 22.12+，运行 `./scripts/package-offline.sh /绝对路径/交付包名.tar.gz`。脚本构建 React、获取固定版本的 OpenCode Linux x64 并生成校验文件。生成包时不纳入已上传的文档、SQLite 或业务代码。

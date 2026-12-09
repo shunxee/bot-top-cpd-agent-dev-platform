@@ -18,11 +18,11 @@ import {
   Menu,
   Network,
   Settings2,
-  Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
 import { api } from './api';
 import { ModelForm, ProfileForm } from './configuration';
+import { TerminalPanel } from './dashboard';
 import { Home, WorkflowPage, SkillUpload, STAGES } from './workflow';
 import { DocsPage, ModelPage, ProfilesPage } from './pages';
 import { Button, Field, Heading, IconTile, Modal, Select } from './ui';
@@ -88,24 +88,26 @@ function WorkspaceNavigation({ active, current, navigate }) {
         }
       }}
     >
-      <button
-        className={active ? 'nav-item active' : 'nav-item'}
-        aria-current={current === 'workspace' ? 'page' : undefined}
-        onClick={() => go('workspace')}
-      >
-        <LayoutDashboard size={16} />
-        开发工作台
-      </button>
-      <button
-        ref={trigger}
-        className="workspace-menu-trigger"
-        aria-label="工作台节点"
-        aria-expanded={open}
-        aria-controls={menuId}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ChevronDown size={13} />
-      </button>
+      <div className="workspace-nav-control">
+        <button
+          className={active ? 'nav-item active' : 'nav-item'}
+          aria-current={current === 'workspace' ? 'page' : undefined}
+          onClick={() => go('workspace')}
+        >
+          <LayoutDashboard size={16} />
+          开发工作台
+        </button>
+        <button
+          ref={trigger}
+          className="workspace-menu-trigger"
+          aria-label="工作台节点"
+          aria-expanded={open}
+          aria-controls={menuId}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronDown size={13} />
+        </button>
+      </div>
       <div id={menuId} className="workspace-menu" hidden={!open}>
         {STAGES.map(({ id, name, icon: Icon }) => (
           <button
@@ -210,17 +212,28 @@ function App() {
     };
   }, []);
 
-  const launch = (kind, activeProfile, node, stage) =>
+  const launchSsh = (activeProfile, node) =>
     run(async () => {
+      if (state.terminal?.running) {
+        open({ type: 'ssh' });
+        return;
+      }
       const terminal = await api('terminal', {
         method: 'POST',
-        body: { kind, profile: activeProfile.id, node, stage },
+        body: { kind: 'ssh', profile: activeProfile.id, node },
       });
       setState((previous) => ({ ...previous, terminal }));
       setSelected(activeProfile.id);
-      if (kind === 'ssh') navigate('workspace');
+      open({ type: 'ssh' });
     });
-  const openModel = () => protectedAction(() => open({ type: 'model' }));
+  const openModel = (source) =>
+    protectedAction(() => open({ type: 'model', source }));
+  const activateModel = (id) =>
+    run(async () => {
+      await api('model/active', { method: 'POST', body: { id } });
+      await refresh();
+      notify('模型源已切换');
+    });
   const openProfile = (item) =>
     protectedAction(() => open({ type: 'profile', profile: item }));
   const onExit = (id) =>
@@ -252,16 +265,6 @@ function App() {
       next?.(unlocked);
     }
   };
-  const startAfterLogin = (unlocked) => {
-    const current = unlocked || state;
-    const active =
-      current.profiles.find((item) => item.id === selected) ||
-      current.profiles[0];
-    if (!current.hasKey) return open({ type: 'model' });
-    if (!active) return open({ type: 'profile' });
-    return launch('agent', active, undefined, page);
-  };
-
   return (
     <div className="app-shell">
       {mobileOpen && (
@@ -278,9 +281,6 @@ function App() {
         <header className="topbar">
           <div className="topbar-inner">
             <button className="brand" onClick={() => navigate('home')}>
-              <span className="brand-mark">
-                <TerminalIcon size={21} strokeWidth={2.2} />
-              </span>
               <strong>
                 CPD Dev <span>Agent Platform</span>
               </strong>
@@ -383,15 +383,6 @@ function App() {
                   protect={protectedAction}
                   navigate={navigate}
                   notify={notify}
-                  terminalProps={{
-                    session: state.terminal,
-                    hasKey: state.hasKey,
-                    profile,
-                    start: () => protectedAction(startAfterLogin),
-                    stop,
-                    onExit,
-                    notify,
-                  }}
                 />
               </Activity>
             ))}
@@ -412,9 +403,7 @@ function App() {
                   if (selected === item.id) setSelected(null);
                   notify('环境配置已删除');
                 }}
-                connect={(item, node) =>
-                  state.hasKey ? launch('ssh', item, node) : openModel()
-                }
+                connect={launchSsh}
                 openWorkspace={(id) => {
                   setSelected(id);
                   navigate('workspace');
@@ -449,7 +438,11 @@ function App() {
           ) : null}
           {activePages.includes('model') ? (
             <Activity mode={page === 'model' ? 'visible' : 'hidden'}>
-              <ModelPage state={state} openModel={openModel} />
+              <ModelPage
+                state={state}
+                openModel={openModel}
+                activateModel={activateModel}
+              />
             </Activity>
           ) : null}
         </main>
@@ -501,6 +494,17 @@ function App() {
           )}
         </Modal>
       )}
+      {dialog?.type === 'ssh' && state.terminal ? (
+        <Modal wide title="SSH 联调" close={close}>
+          <TerminalPanel
+            session={state.terminal}
+            profile={profile}
+            stop={stop}
+            onExit={onExit}
+            notify={notify}
+          />
+        </Modal>
+      ) : null}
       {dialog?.type === 'model' && (
         <Modal
           title="配置模型服务"
@@ -508,7 +512,7 @@ function App() {
           close={close}
         >
           <ModelForm
-            state={state}
+            source={dialog.source}
             close={close}
             onSave={(body) =>
               run(async () => {
