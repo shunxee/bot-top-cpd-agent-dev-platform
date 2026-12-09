@@ -1,7 +1,16 @@
 # CPD Agent 离线安装包
 
-适用于 SLES 15 SP7 x86_64。此包包含简化后的 WD2MD 工作流，上传 SDFS Word 后可直接开始转换。
+适用于 SLES 15 SP7 x86_64。对应源码提交 `1817d9c`，随包提供 Python 3.11.18、Pillow 11.3.0、PyYAML 6.0.3、Pandoc 3.14 和 OpenCode 1.19.6。
 
-下载压缩包及同名 SHA-256 文件，校验后解压并运行 `./install.sh`。本版安装与使用指南位于压缩包中的 `INSTALLATION.md`。
+下载 `.part-aa`、`.part-ab` 和 `.sha256` 三个文件，放到同一目录。
 
-部署机有 LibreOffice 时，平台可自动生成原文 PDF。也可上传同一份 Word 导出的 PDF。
+```bash
+archive=bot_and_top_cpd_agent_develop_platform-sles15sp7-x86_64.tar.gz
+cat "$archive.part-aa" "$archive.part-ab" > "$archive" &&
+  sha256sum -c "$archive.sha256" &&
+  tar -xzf "$archive" &&
+  cd bot_and_top_cpd_agent_develop_platform &&
+  ./install.sh
+```
+
+安装程序会从包内 wheel 离线安装 Python 依赖。完整指南见压缩包内的 `INSTALLATION.md`。
