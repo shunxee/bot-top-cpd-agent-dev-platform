@@ -5,11 +5,11 @@
 ## 下载和使用
 
 - [安装与使用指南](INSTALLATION.md)
-- [离线安装包与 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/tree/offline-packages)
+- [离线安装包与 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/releases/tag/sles15sp7-offline-2026-12-09)
 
 ## SLES 15 SP7 一键离线安装
 
-交付包面向 Linux x86_64。目标机预装 Python 3.6+（含 sqlite3、ssl 和 termios）、OpenSSH 客户端，使用可访问业务目录的普通 Linux 用户安装。前端构建产物和 OpenCode 1.19.6 二进制随包提供，安装时无需 Node.js、npm、pip 或外部镜像源。
+交付包面向 Linux x86_64。目标机预装 包内 Python 3.11（含 sqlite3、ssl 和 termios）、OpenSSH 客户端，使用可访问业务目录的普通 Linux 用户安装。前端构建产物和 OpenCode 1.19.6 二进制随包提供，安装时无需 Node.js、npm、pip 或外部镜像源。
 
 将压缩包及同名 SHA-256 文件拷到部署机后执行：
 
@@ -41,4 +41,4 @@ cd bot_and_top_cpd_agent_develop_platform
 - `skills/` 包含 WD2MD（SDFS2 Word 转 Markdown）、CPD 开发与出包部署技能。
 - `docs/` 用于本地用户文件，业务仓库及业务命令由现场配置提供。
 
-有网络的构建机使用 Node.js 20.19+ 或 22.12+，运行 `./scripts/package-offline.sh /绝对路径/交付包名.tar.gz`。脚本构建 React、获取固定版本的 OpenCode Linux x64 并生成校验文件。生成包时不纳入已上传的文档、SQLite 或业务代码。
+有网络的构建机使用 Node.js 20.19+ 或 22.12+，运行 `./scripts/package-offline.sh /绝对路径/交付包名.tar.gz`。脚本构建 React、封装固定版本的 OpenCode、Python、Pillow、PyYAML 和 Pandoc，并生成校验文件。生成包时不纳入已上传的文档、SQLite 或业务代码。

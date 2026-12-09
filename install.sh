@@ -11,16 +11,26 @@ if [[ "$(uname -m)" != x86_64 ]]; then
     echo "此离线包需要 Linux x86_64。" >&2
     exit 1
 fi
-python3 -c 'import sys, sqlite3, ssl, termios; sys.exit(sys.version_info < (3, 6))' ||
-    { echo "需要系统 Python 3.6+（含 sqlite3、ssl、termios）。" >&2; exit 1; }
 command -v ssh >/dev/null || { echo "需要系统 OpenSSH 客户端。" >&2; exit 1; }
-if [[ ! -x "$source_dir/vendor/opencode" || ! -f "$source_dir/dist/index.html" ]]; then
+if [[ ! -x "$source_dir/vendor/opencode" || ! -f "$source_dir/dist/index.html" ||
+      ! -x "$source_dir/vendor/python/bin/python3" || ! -x "$source_dir/vendor/pandoc/bin/pandoc" ]]; then
     echo "缺少运行文件，请从完整离线发布包运行 install.sh。" >&2
     exit 1
 fi
 if [[ -n "${CPD_TLS_CERT:-}" || -n "${CPD_TLS_KEY:-}" ]]; then
     [[ -r "${CPD_TLS_CERT:-}" && -r "${CPD_TLS_KEY:-}" ]] ||
         { echo "需要可读的 CPD_TLS_CERT 和 CPD_TLS_KEY。" >&2; exit 1; }
+fi
+# Validate the archive before copying it over an existing installation.
+export PYTHONNOUSERSITE=1
+unset PYTHONHOME PYTHONPATH
+if ! "$source_dir/vendor/python/bin/python3" -I -c 'import sqlite3, ssl, termios, pip'; then
+    echo "包内 Python 无法运行。" >&2
+    exit 1
+fi
+if ! "$source_dir/vendor/pandoc/bin/pandoc" --version >/dev/null; then
+    echo "包内 Pandoc 无法运行。" >&2
+    exit 1
 fi
 mkdir -p "$target_dir/data" "$target_dir/docs"
 check_dir="$(mktemp -d)"
@@ -48,6 +58,18 @@ if [[ "$source_dir" != "$target_dir" ]]; then
         cp -R -- "$source_dir/licenses" "$target_dir/"
     fi
 fi
+export PATH="$target_dir/vendor/python/bin:$target_dir/vendor/pandoc/bin:$PATH"
+python_bin="$target_dir/vendor/python/bin/python3"
+wheels=("$source_dir/vendor/wheels"/pillow-*.whl "$source_dir/vendor/wheels"/pyyaml-*.whl)
+if [[ "${#wheels[@]}" != 2 || ! -f "${wheels[0]}" || ! -f "${wheels[1]}" ]]; then
+    echo "缺少包内 Pillow 或 PyYAML wheel。" >&2
+    exit 1
+fi
+printf 'WD2MD Python 环境  %s\n' "$python_bin"
+"$python_bin" -I -m pip --isolated --disable-pip-version-check install \
+    --no-index --no-deps --no-compile --force-reinstall "${wheels[@]}"
+"$python_bin" -I -c 'import PIL, yaml; print("Pillow", PIL.__version__, "PyYAML", yaml.__version__)'
+export CPD_PYTHON="$python_bin" CPD_PANDOC="$target_dir/vendor/pandoc/bin/pandoc"
 args=(--host "$bind_address" --port "$port")
 protocol=http
 if [[ -n "${CPD_TLS_CERT:-}" ]]; then
@@ -55,9 +77,9 @@ if [[ -n "${CPD_TLS_CERT:-}" ]]; then
     protocol=https
 fi
 CPD_DATA_DIR="$target_dir/data" CPD_DOCS_DIR="$target_dir/docs" \
-    nohup python3 "$target_dir/server.py" "${args[@]}" </dev/null >>"$target_dir/data/server.log" 2>&1 &
+    nohup "$python_bin" "$target_dir/server.py" "${args[@]}" </dev/null >>"$target_dir/data/server.log" 2>&1 &
 pid=$!
-if ! python3 - "$bind_address" "$port" "$protocol" "$pid" <<'PY'
+if ! "$python_bin" - "$bind_address" "$port" "$protocol" "$pid" <<'PY'
 import os
 import ssl
 import sys

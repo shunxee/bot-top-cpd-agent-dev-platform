@@ -12,6 +12,7 @@ package_dir="$stage/$name"
 mkdir -p "$package_dir"/{vendor,docs,licenses}
 npm ci --no-audit --no-fund
 npm run build
+bash "$root/scripts/bundle-word2md-runtime.sh" "$package_dir"
 engine_version=1.19.6
 npm pack "opencode-linux-x64-baseline@$engine_version" --pack-destination "$stage"
 tar -xOzf "$stage/opencode-linux-x64-baseline-$engine_version.tgz" package/bin/opencode >"$package_dir/vendor/opencode"

@@ -13,6 +13,7 @@ import shutil
 import signal
 import tempfile
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -27,14 +28,14 @@ IMAGE_ROUTES = ("fast", "seq", "dense", "ui", "skip")
 
 WD2MD_PHASES = {
     "prepare": (
-        "只执行 WD2MD 阶段 1。读取 references/stage1_init.md，在 Linux 使用 python3（3.9+）"
-        "和 PATH 中的 pandoc，按配置中的 work_root、doc_id 和 source_docx 执行。"
+        "只执行 WD2MD 阶段 1。读取 references/stage1_init.md，在 Linux 使用工作流配置中的 python_bin 和 pandoc_bin 绝对路径。按 work_root、doc_id 和 source_docx 执行，"
+        "调用 prepare.py 时显式传入 --pandoc-bin，不安装依赖、不切换 Python 环境。"
         "先检查运行依赖，缺失时在日志说明。重试时复用已解包的 source.md 与 assets。"
         "写出 triage.csv、glossary_draft.yaml，并将阶段 1 体检报告保存为节点输出中的 stage1-report.md。"
         "完成后停止，平台会展示网页图片分流，用户可交给 Agent 判断。"
     ),
     "convert": (
-        "图像分流已确定，只执行 WD2MD 阶段 2。读取 references/stage2_convert.md，使用 Linux python3。"
+        "图像分流已确定，只执行 WD2MD 阶段 2。读取 references/stage2_convert.md，使用工作流配置中的 python_bin，不切换 Python 环境。"
         "主控仅做文本调度，禁止读图。图像只交给串行的零历史单图会话，每次只给对应原子 Prompt。"
         "平台已用 OpenCode 附件派发视觉任务，请复用 raw_replies，禁止再派发视觉任务。没有视觉回复的图写入验收报告，"
         "保留原图，不要求用户上传回复 ZIP，也不要尝试从文字猜出图中内容。"
@@ -1307,7 +1308,8 @@ class Workflow:
             brief += "如需原图、UML 或术语，使用 wd2md_delivery 中的交付包。"
         if wd2md:
             brief = WD2MD_PHASES[phase]
-            context.update(source_docx=str(folder / "input" / "source.docx"), work_root=str(intermediate),
+            context.update(python_bin=sys.executable, pandoc_bin=shutil.which("pandoc") or "pandoc",
+                           source_docx=str(folder / "input" / "source.docx"), work_root=str(intermediate),
                            doc_id=doc.name, doc_dir=str(doc), delivery_dir=str(delivery))
         prompt = ("先读取并遵循指定的 SKILL.md。{}\n若仍需用户确认，在 output 写 questions.json，"
                   "结构为 [{{\"question\":\"问题\",\"options\":[\"选项1\",\"选项2\"]}}]，"
@@ -1362,10 +1364,10 @@ class Workflow:
                 self.run_node(folder, state, profile, stage)
                 return
             with log_path.open("ab") as log:
-                self.run_command(["python3", str(skill.parent / "scripts" / "lint_replies.py"),
+                self.run_command([sys.executable, str(skill.parent / "scripts" / "lint_replies.py"),
                                   "--doc-dir", str(doc), "--check-manifest"],
                                  cwd, os.environ, log, 120)
-                self.run_command(["python3", str(skill.parent / "scripts" / "finalize.py"),
+                self.run_command([sys.executable, str(skill.parent / "scripts" / "finalize.py"),
                                   "--doc-dir", str(doc), "--output-dir", str(delivery.parent),
                                   "--prune-config", str(skill.parent / "config" / "prune_sections.yaml"), "--force"],
                                  cwd, os.environ, log, 300)

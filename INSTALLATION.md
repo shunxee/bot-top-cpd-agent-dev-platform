@@ -4,7 +4,7 @@
 
 ## 1. 下载并离线安装
 
-在有 GitHub 仓库权限的电脑上下载[离线安装包和 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/tree/offline-packages)，将两个文件拷贝到部署机的同一目录。使用有权读取 CPD 和测试项目目录的普通 Linux 用户安装。部署机需要 Python 3.6 或更新版本（含 `sqlite3`、`ssl` 和 `termios`）、OpenSSH 客户端和 Bash。OpenCode 1.19.6 和前端构建产物已随包提供。
+在有 GitHub 仓库权限的电脑上下载[离线安装包和 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/releases/tag/sles15sp7-offline-2026-12-09)，将两个文件拷贝到部署机的同一目录。使用有权读取 CPD 和测试项目目录的普通 Linux 用户安装。部署机需要 Bash 和 OpenSSH 客户端。本包已包含 Python 3.11、Pillow、PyYAML、Pandoc 3.14、OpenCode 1.19.6 和前端构建产物。
 
 在部署机上进入下载目录，执行以下命令。校验失败时，重新拷贝文件后再安装。
 
@@ -16,7 +16,7 @@ sha256sum -c "$archive.sha256" &&
   ./install.sh
 ```
 
-安装脚本会在后台启动服务，并显示 Windows 浏览器访问地址和口令文件路径。默认监听 `0.0.0.0:3000`，确认部署机防火墙允许工位电脑访问该端口。默认安装目录为 `~/.local/share/bot_and_top_cpd_agent_develop_platform`。安装过程无需访问 npm 或 PyPI。
+安装脚本会在后台启动服务，并显示 Windows 浏览器访问地址和口令文件路径。默认监听 `0.0.0.0:3000`，确认部署机防火墙允许工位电脑访问该端口。默认安装目录为 `~/.local/share/bot_and_top_cpd_agent_develop_platform`。安装脚本用包内 wheel 离线安装 Pillow 和 PyYAML，无需访问 npm 或 PyPI。独立 Python 环境位于安装目录的 `vendor/python`，Pandoc 位于 `vendor/pandoc/bin/pandoc`。安装过程不更改系统 Python。
 
 端口冲突时，可在安装命令前加 `CPD_PORT=3100`。用 `CPD_HOST` 指定监听 IP，用 `CPD_INSTALL_DIR` 指定绝对安装路径。默认 HTTP 用于受信任的局域网。如公司已签发证书，可在安装时同时设置 `CPD_TLS_CERT` 和 `CPD_TLS_KEY` 为可读的证书与私钥绝对路径，启用 HTTPS。在 Windows 浏览器中使用与证书一致的主机名访问。
 
@@ -59,7 +59,7 @@ ps -p "$pid" -o args=
 
 1. 在「技能库」上传 ZIP。压缩包须有一个带 `name` 的 `SKILL.md`，可同时包含其引用的脚本和资料。技能名不能与现有技能重复。上传后在节点的「执行技能」下拉框选用。技能按部署用户权限执行，请使用可信技能。
 2. 在「开发工作台」打开「Word 转 Markdown」，上传 SDFS `.docx` 后点击「开始转换」。转换设置中的补充说明可选。页面可对照 Word 原文 PDF 和生成的 `requirements.md`，预览 PNG/JPEG/WebP/GIF 流程图，查看和下载 `.puml` 等 UML 源文件。Word 批注、嵌入式对象和图的实际识别效果取决于现场文档与技能。有「需要确认的需求」时，可选答案或填写文字后继续。
-   Word 转 Markdown 节点固定使用内置 `wd2md`。使用 WD2MD 时，部署机的 `python3` 须为 3.9+，同一解释器须已安装 `skills/wd2md/requirements.txt` 中的 Pillow 和 PyYAML，`pandoc` 须在服务进程的 PATH 中。这些转换依赖需在部署机离线预装或由管理员安装。
+   Word 转 Markdown 节点固定使用内置 `wd2md`。安装脚本会在包内 Python 环境离线装好 Pillow 和 PyYAML，并把独立 Python 和 Pandoc 的绝对路径传给 Agent。
 
    阶段 1 后，运行卡显示图片缩略图和建议分类。用户可调整分类、只查看待判断图片，或点击「全部交给 Agent」。无图文档直接继续。平台通过内置 OpenCode 串行发送独立的图片附件会话，所选模型须支持图片输入。无法处理的图片请在验收时核对。阶段 2 后可下载验收报告和 `wd2md-delivery.zip`。阶段 2 完成后，在双栏比对中核对原文 PDF 和交付包中的 Markdown，结合验收报告检查图形与术语，再点击确认。平台将确认副本传给 CPD 自动开发节点。
 

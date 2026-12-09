@@ -175,6 +175,7 @@ def skill_paths():
 
 def opencode_env(settings, relay, configuration):
     env = dict(os.environ, CPD_MODELGATE_RELAY_TOKEN=relay.token,
+               CPD_PYTHON=sys.executable, CPD_PANDOC=shutil.which("pandoc") or "pandoc",
                NO_PROXY="127.0.0.1,localhost," + os.environ.get("NO_PROXY", ""),
                no_proxy="127.0.0.1,localhost," + os.environ.get("no_proxy", ""),
                OPENCODE_CONFIG_CONTENT=json.dumps(configuration),
