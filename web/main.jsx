@@ -2,7 +2,6 @@ import {
   Activity,
   useEffect,
   useEffectEvent,
-  useId,
   useRef,
   useState,
 } from 'react';
@@ -20,12 +19,13 @@ import {
   Settings2,
   X,
 } from 'lucide-react';
+import { Dropdown } from './Dropdown';
 import { api } from './api';
 import { ModelForm, ProfileForm } from './configuration';
 import { TerminalPanel } from './dashboard';
 import { Home, WorkflowPage, SkillUpload, STAGES } from './workflow';
 import { DocsPage, ModelPage, ProfilesPage } from './pages';
-import { Button, Field, Heading, IconTile, Modal, Select } from './ui';
+import { Button, Field, Heading, IconTile, Modal } from './ui';
 import './styles.css';
 
 const MODEL_URL = 'http://models.sicarrier.com/v1';
@@ -57,70 +57,35 @@ function pageFromHash() {
 }
 
 function WorkspaceNavigation({ active, current, navigate }) {
-  const [open, setOpen] = useState(false);
-  const menuId = useId();
-  const trigger = useRef(null);
-  const go = (page) => {
-    setOpen(false);
-    navigate(page);
+  const [menu, setMenu] = useState(null);
+  const closeTimer = useRef(null);
+  const clearClose = () => clearTimeout(closeTimer.current);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  const leave = (event) => {
+    if (event.pointerType !== 'mouse' || menu !== 'hover') return;
+    clearClose();
+    closeTimer.current = setTimeout(() => setMenu(null), 140);
   };
   return (
-    <div
-      className="workspace-navigation"
-      data-active={active}
+    <div className="workspace-navigation" data-active={active}
       onPointerEnter={(event) => {
-        if (event.pointerType === 'mouse') setOpen(true);
+        if (event.pointerType !== 'mouse') return;
+        clearClose();
+        setMenu((previous) => previous || 'hover');
       }}
-      onPointerLeave={(event) => {
-        if (
-          event.pointerType === 'mouse' &&
-          !event.currentTarget.contains(document.activeElement)
-        )
-          setOpen(false);
-      }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          setOpen(false);
-          trigger.current?.focus();
-        }
-      }}
-    >
+      onPointerLeave={leave}>
       <div className="workspace-nav-control">
-        <button
-          className={active ? 'nav-item active' : 'nav-item'}
+        <button className={active ? 'nav-item active' : 'nav-item'}
           aria-current={current === 'workspace' ? 'page' : undefined}
-          onClick={() => go('workspace')}
-        >
-          <LayoutDashboard size={16} />
-          开发工作台
+          onClick={() => { setMenu(null); navigate('workspace'); }}>
+          <LayoutDashboard size={16} /> 开发工作台
         </button>
-        <button
-          ref={trigger}
-          className="workspace-menu-trigger"
-          aria-label="工作台节点"
-          aria-expanded={open}
-          aria-controls={menuId}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <ChevronDown size={13} />
-        </button>
-      </div>
-      <div id={menuId} className="workspace-menu" hidden={!open}>
-        {STAGES.map(({ id, name, icon: Icon }) => (
-          <button
-            key={id}
-            className="workspace-menu-item"
-            type="button"
-            aria-current={current === id ? 'page' : undefined}
-            onClick={() => go(id)}
-          >
-            <Icon size={16} />
-            {name}
-          </button>
-        ))}
+        <Dropdown label="工作台节点" arrowOnly align="start"
+          triggerClassName="workspace-menu-trigger" open={Boolean(menu)}
+          onOpenChange={(open) => { clearClose(); setMenu(open ? 'trigger' : null); }}
+          keepFocusOnOpen={menu === 'hover'} onMenuPointerEnter={clearClose} onMenuPointerLeave={leave}
+          items={STAGES.map(({ id, name, icon }) => ({ value: id, text: name, icon, current: id === current }))}
+          onAction={navigate} />
       </div>
     </div>
   );
@@ -315,7 +280,7 @@ function App() {
             </nav>
             <div className="top-actions">
               {state.profiles.length > 0 ? (
-                <Select
+                <Dropdown
                   label="当前环境"
                   value={String(profile.id)}
                   icon={Network}

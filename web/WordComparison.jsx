@@ -57,7 +57,7 @@ function PdfPage({ document, number, scrollRoot }) {
   );
 }
 
-const IMAGE_ROUTE_LABELS = { ui: '界面规约', seq: '时序图', fast: '普通技术图', dense: '复杂图' };
+const IMAGE_ROUTE_LABELS = { ui: '界面规约', seq: '时序图', fast: '普通技术图', dense: '复杂图', skip: '装饰图' };
 
 const REVISION_LABELS = {
   pending: '待生成',
@@ -145,8 +145,9 @@ function RevisionEditor({ target, busy, close, submit }) {
   );
 }
 
-function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, edit, showPage }) {
+function RevisionList({ issues, base, runId, busy, revising, progress, confirmed, submit, edit, showPage }) {
   const [opened, setOpened] = useState(null);
+  const [starting, setStarting] = useState(false);
   const pending = issues.some((issue) => issue.status === 'pending');
   const approvedCount = issues.filter((issue) => issue.status === 'approved').length;
   const canMerge = approvedCount > 0 && issues.every(({ status }) =>
@@ -157,11 +158,22 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
       <div className="review-toolbar">
         <h3 id="revision-list-title">待修订清单</h3>
         {!confirmed ? (
-          <Button kind="primary" disabled={busy || !pending} onClick={() => submit('generate', {})}>
-            {revising ? 'Agent 正在生成修订稿…' : '生成修订稿'}
+          <Button kind="primary" disabled={busy || starting || !pending} onClick={async () => {
+            setStarting(true);
+            try { await submit('generate', {}); } finally { setStarting(false); }
+          }}>
+            {starting ? '正在启动…' : revising ? 'Agent 正在生成修订稿…' : '生成修订稿'}
           </Button>
         ) : null}
       </div>
+      {revising && progress ? (
+        <div className="revision-progress">
+          <p role="status">{progress.current ? '正在处理 ' + progress.current + ' · ' : '正在准备修订 · '}
+            已处理 {progress.completed} / {progress.total} 项</p>
+          {progress.phase ? <p>{progress.phase} {progress.detail}</p> : null}
+          <progress aria-label="修订进度" value={progress.completed} max={progress.total} />
+        </div>
+      ) : null}
       {!issues.length ? <p>在段落、表格或 UML 图号旁发起修订，完成后再确认比对。</p> : null}
       {issues.map((issue) => {
         const { id, status, kind, before, after, feedback, message, page } = issue;
@@ -184,6 +196,7 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
               <div className="revision-issue-detail">
                 {page ? <Button onClick={() => showPage(page)}>查看原文第 {page} 页</Button> : null}
                 {issue.imageRoute ? <p>使用 {IMAGE_ROUTE_LABELS[issue.imageRoute]}修订规范</p> : null}
+                {status === 'error' && issue.retryPhase ? <p>停止于：{issue.retryPhase}</p> : null}
                 {message ? <p role="status">{message}</p> : null}
                 {figures.length ? <div className="revision-figures">
                   {figures.map(([variant, label]) => <figure key={variant}>
@@ -201,7 +214,7 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
                       onClick={() => submit('accept', { id })}>认可修订</Button> : null}
                     {status === 'approved' ? <Button disabled={busy}
                       onClick={() => submit('unapprove', { id })}>取消认可</Button> : null}
-                    {status !== 'stale' ? <Button disabled={busy} onClick={() => edit(issue)}>补充说明</Button> : null}
+                    {status !== 'stale' && kind !== 'figure' ? <Button disabled={busy} onClick={() => edit(issue)}>补充说明</Button> : null}
                     <Button disabled={busy} onClick={() => submit('reject', { id })}>驳回</Button>
                   </div>
                 ) : null}
@@ -224,11 +237,15 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
 export default function WordComparison({
   base,
   digest,
+  pdfReady,
+  pendingFigureIds,
   revision,
   issues,
   umlFiles,
   sourceImages,
   revising,
+  revisionProgress,
+  revisionActivity,
   onRevision,
   confirmed,
   busy,
@@ -249,7 +266,7 @@ export default function WordComparison({
     const annotate = (Tag, kind) => ({ node, children }) => {
       const { start, end } = node.position || {};
       const before = start && end ? content.slice(start.offset, end.offset) : '';
-      const canRevise = !confirmed && before && !before.startsWith('![') && !before.includes('](./diagrams/');
+      const canRevise = !confirmed && before && !before.startsWith('![') && !before.startsWith('[PENDING:') && !before.includes('](./diagrams/');
       return (
         <div className="revision-block">
           <Tag>{children}</Tag>
@@ -262,14 +279,43 @@ export default function WordComparison({
     return {
       p: annotate('p', 'text'),
       table: annotate('table', 'table'),
+      blockquote: ({ node, children }) => {
+        const source = content.slice(node.position?.start.offset, node.position?.end.offset);
+        const imageId = /^>\s*\[PENDING: (F[0-9]+)\b/.exec(source)?.[1];
+        if (!imageId) return <blockquote>{children}</blockquote>;
+        const retry = issues.find(({ kind, imageId: id, status }) =>
+          kind === 'figure' && id === imageId && status !== 'rejected' && status !== 'accepted');
+        const ready = retry?.status === 'draft' || retry?.status === 'approved';
+        const current = revising && revisionProgress?.current === imageId;
+        return (
+          <div className="figure-retry">
+            <blockquote>{children}</blockquote>
+            {!confirmed ? (
+              <div className="figure-retry-actions">
+                <Button type="button" disabled={busy || ready}
+                  onClick={() => onRevision('retry-figure', { imageId })}>
+                  {current ? '正在重试…' : ready ? '已生成重试稿' : '重试此图'}
+                </Button>
+                {current && revisionProgress?.phase ? (
+                  <span role="status">{revisionProgress.phase} {revisionProgress.detail}</span>
+                ) : null}
+                {retry?.status === 'error' ? <span role="status">停止于：{retry.retryPhase || '启动任务'}</span> : null}
+                {ready ? <button type="button" className="revision-link" onClick={() => document.getElementById('revision-list-title')?.scrollIntoView({ block: 'nearest' })}>查看文档修订</button> : null}
+              </div>
+            ) : null}
+          </div>
+        );
+      },
       img: ({ alt }) => <span>{alt || '图片见节点产物'}</span>,
       a: ({ children }) => <span>{children}</span>,
     };
-  }, [confirmed, content]);
+  }, [confirmed, content, issues, busy, revising, revisionProgress, onRevision]);
   const unresolved = issues.some(({ status }) => status !== 'accepted' && status !== 'rejected');
   const pdfUrl = '/api/' + base + '/files/input/source.pdf?preview=1';
   useEffect(() => {
+    setPdf(null);
     setPdfError('');
+    if (!pdfReady) return;
     const loading = getDocument({ url: pdfUrl, isEvalSupported: false });
     let current = true;
     loading.promise
@@ -283,7 +329,7 @@ export default function WordComparison({
       current = false;
       loading.destroy().catch(() => {});
     };
-  }, [pdfUrl, digest]);
+  }, [pdfUrl, digest, pdfReady]);
   useEffect(() => {
     const controller = new AbortController();
     setMdError('');
@@ -334,17 +380,17 @@ export default function WordComparison({
           </div>
           <Switch checked={sync} onCheckedChange={setSync}>同步滚动</Switch>
         </div>
+        {pendingFigureIds.length ? (
+          <p className="review-pending-images" role="status">
+            待补图 · {pendingFigureIds.join('、')}。请重试对应图片并合并后，再确认文稿。
+          </p>
+        ) : null}
         <div className="review-panes">
           <div>
             <div className="review-pane-title">
               <strong>Word 原文 · PDF</strong>
-              <a
-                className="button secondary"
-                href={'/api/' + base + '/files/input/source.pdf'}
-                download
-              >
-                下载 PDF
-              </a>
+              {pdfReady ? <a className="button secondary"
+                href={'/api/' + base + '/files/input/source.pdf'} download>下载 PDF</a> : null}
             </div>
             <div
               ref={left}
@@ -364,7 +410,7 @@ export default function WordComparison({
                   />
                 ))
               ) : (
-                <p>正在加载 PDF…</p>
+                <p>{pdfReady ? '正在加载 PDF…' : '上传原文 PDF 后可开始比对。'}</p>
               )}
             </div>
           </div>
@@ -417,7 +463,7 @@ export default function WordComparison({
         ) : (
           <div className="review-submit">
             <Button type="button" kind="primary" onClick={onConfirm}
-              disabled={busy || unresolved || !pdf || content === null || Boolean(mdError)}>
+              disabled={busy || unresolved || pendingFigureIds.length > 0 || !pdf || content === null || Boolean(mdError)}>
               确认文稿无误
             </Button>
           </div>
@@ -441,7 +487,7 @@ export default function WordComparison({
           </div>
         ) : null}
         <RevisionList issues={issues} base={base} runId={digest} busy={busy}
-          revising={revising} confirmed={confirmed} submit={onRevision} edit={setTarget}
+          revising={revising} progress={revisionProgress} confirmed={confirmed} submit={onRevision} edit={setTarget}
           showPage={(page) => {
             const pane = left.current;
             const element = pane.querySelector('[data-page="' + page + '"]');
@@ -451,6 +497,12 @@ export default function WordComparison({
               pane.focus({ preventScroll: true });
             }
           }} />
+        {revising || issues.some(({ status }) => status !== 'pending') ? (
+          <details className="revision-activity" open={revising || undefined}>
+            <summary>查看修订执行日志</summary>
+            {revisionActivity}
+          </details>
+        ) : null}
       </section>
       {target ? <RevisionEditor target={target} busy={busy} close={() => setTarget(null)} submit={onRevision} /> : null}
     </>

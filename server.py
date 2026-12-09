@@ -516,6 +516,10 @@ class Handler(BaseHTTPRequestHandler):
                     if ACTIVE and ACTIVE.process.poll() is None:
                         raise RequestError("请先结束当前交互式终端", 409)
                     WORKFLOW.start_revisions(profile, body)
+                elif action == "retry-figure":
+                    if ACTIVE and ACTIVE.process.poll() is None:
+                        raise RequestError("请先结束当前交互式终端", 409)
+                    WORKFLOW.start_figure_retry(profile, body)
                 elif action == "merge":
                     WORKFLOW.merge_revisions(profile, body)
                 elif action in ("add", "update", "accept", "unapprove", "reject"):

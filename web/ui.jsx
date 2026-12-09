@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import * as SelectPrimitive from '@radix-ui/react-select';
+import { useEffect, useId, useRef, useState } from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { Check, ChevronDown, Trash2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
 
 export function Dot({ ready = false }) {
   return <i className={'dot' + (ready ? ' ready' : '')} />;
@@ -22,6 +21,29 @@ export function Switch({ checked, onCheckedChange, children }) {
       </span>
       {children}
     </button>
+  );
+}
+export function Pager({ index, count, onChange, itemLabel }) {
+  return (
+    <nav className="item-pager" aria-label={itemLabel + '翻页'}>
+      <Button type="button" disabled={index === 0} onClick={() => onChange(index - 1)}>
+        <ChevronLeft aria-hidden="true" size={16} /> 上一张
+      </Button>
+      <span role="status" className="item-pager-count">第 {index + 1} 张 / 共 {count} 张</span>
+      <Button type="button" disabled={index === count - 1} onClick={() => onChange(index + 1)}>
+        下一张 <ChevronRight aria-hidden="true" size={16} />
+      </Button>
+    </nav>
+  );
+}
+
+export function PipelineDetail({ id, expanded, children }) {
+  return (
+    <div id={id} className="pipeline-detail" data-expanded={expanded} inert={!expanded}>
+      <div className="pipeline-detail-inner">
+        <div className="pipeline-detail-panel">{children}</div>
+      </div>
+    </div>
   );
 }
 export function IconTile({ icon: Icon, color = 'green' }) {
@@ -96,51 +118,6 @@ export function Field({ label, ...props }) {
       <span>{label}</span>
       <input {...props} />
     </label>
-  );
-}
-
-export function Select({ items, label, icon: Icon, ...props }) {
-  const [portal, setPortal] = useState(null);
-  const triggerRef = useCallback((node) => {
-    if (node) setPortal(node.closest('dialog'));
-  }, []);
-  return (
-    <SelectPrimitive.Root {...props}>
-      <SelectPrimitive.Trigger
-        className="select-trigger"
-        aria-label={label}
-        ref={triggerRef}
-      >
-        {Icon ? <Icon size={15} /> : null}
-        <SelectPrimitive.Value placeholder="请选择" />
-        <SelectPrimitive.Icon asChild>
-          <ChevronDown size={14} />
-        </SelectPrimitive.Icon>
-      </SelectPrimitive.Trigger>
-      <SelectPrimitive.Portal container={portal || undefined}>
-        <SelectPrimitive.Content
-          className="select-menu"
-          position="popper"
-          sideOffset={6}
-          align="end"
-        >
-          <SelectPrimitive.Viewport>
-            {items.map(({ value, text }) => (
-              <SelectPrimitive.Item
-                className="select-item"
-                value={value}
-                key={value}
-              >
-                <SelectPrimitive.ItemText>{text}</SelectPrimitive.ItemText>
-                <SelectPrimitive.ItemIndicator className="select-tick">
-                  <Check size={14} />
-                </SelectPrimitive.ItemIndicator>
-              </SelectPrimitive.Item>
-            ))}
-          </SelectPrimitive.Viewport>
-        </SelectPrimitive.Content>
-      </SelectPrimitive.Portal>
-    </SelectPrimitive.Root>
   );
 }
 

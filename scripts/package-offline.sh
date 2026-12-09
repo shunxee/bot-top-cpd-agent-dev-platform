@@ -21,7 +21,7 @@ curl -fsSL "https://raw.githubusercontent.com/anomalyco/opencode/v$engine_versio
 for dependency in react react-dom scheduler lucide-react @xterm/xterm @xterm/addon-fit; do
     cp "node_modules/$dependency/LICENSE" "$package_dir/licenses/${dependency##*/}.txt"
 done
-for dependency in react-select react-tabs; do
+for dependency in react-dropdown-menu react-tabs; do
     cp "node_modules/@radix-ui/$dependency/LICENSE" "$package_dir/licenses/radix-$dependency.txt"
 done
 cp node_modules/pdfjs-dist/LICENSE "$package_dir/licenses/pdfjs-dist.txt"

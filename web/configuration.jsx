@@ -1,6 +1,7 @@
+import { Dropdown } from './Dropdown';
 import { useState } from 'react';
 import { Cpu, Plus, X } from 'lucide-react';
-import { Button, Field, IconTile, Select, Status } from './ui';
+import { Button, Field, IconTile, Status } from './ui';
 
 const blankHost = (name = '') => ({
   name,
@@ -59,7 +60,7 @@ export function ModelForm({ source, onSave, close }) {
       {builtin ? (
         <label className="field">
           <span>默认模型</span>
-          <Select
+          <Dropdown
             label="默认模型"
             value={model}
             onValueChange={setModel}

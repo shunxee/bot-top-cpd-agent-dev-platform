@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown';
 import {
   lazy,
   memo,
@@ -41,7 +42,8 @@ import {
   DeleteButton,
   Heading,
   Modal,
-  Select,
+  Pager,
+  PipelineDetail,
   Tab,
   Tabs,
 } from './ui';
@@ -74,6 +76,7 @@ export const STAGES = [
 
 const LABELS = {
   pending: '待开始',
+  pending_images: '待补图',
   running: '运行中',
   question: '待澄清',
   done: '已完成',
@@ -443,15 +446,19 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
               </li>
             ))}
           </ul>
-          {selected ? (
-            <div className="selected-artifact">
-              <h3>{selected[1]}</h3>
-              <TextPreview key={selected.join('/')} url={url(...selected)} />
-            </div>
-          ) : null}
           {!entries.length ? <p>暂无文本或其他文件。</p> : null}
         </div>
       </div>
+      {selected ? (
+        <Modal wide title={selected[1]} close={() => setSelected(null)}>
+          <TextPreview url={url(...selected)} />
+          <div className="form-footer">
+            <a className="button secondary" href={'/api/' + url(...selected)} download>
+              <ArrowDownToLine size={15} /> 下载文件
+            </a>
+          </div>
+        </Modal>
+      ) : null}
       {zoom ? (
         <Modal wide title={zoom.name} close={() => setZoom(null)}>
           <div className="diagram-preview">
@@ -522,14 +529,14 @@ function Clarification({ questions, onSubmit, busy }) {
 }
 
 function NodeSettings({ node, stage, skills, busy, save, formId }) {
-  if (node.status === 'done')
+  if (node.status === 'done' || node.status === 'pending_images')
     return (
       <section className="flow-section node-settings-summary">
         <div className="node-settings-heading">
           <h2>{stage === 'word' ? '转换设置' : '节点配置'}</h2>
           <Status status={node.status} />
         </div>
-        {stage === 'word' ? <p>Markdown 已生成，可进入产物比对。</p> : null}
+        {stage === 'word' ? <p>{node.status === 'pending_images' ? '转换稿已生成，请到产物与比对补图。' : 'Markdown 已生成，可进入产物比对。'}</p> : null}
       </section>
     );
   return (
@@ -559,7 +566,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
       {stage !== 'word' ? (
         <label className="field">
           执行技能
-          <Select
+          <Dropdown
             name="skill"
             label="执行技能"
             defaultValue={
@@ -630,7 +637,8 @@ function WordPipeline({
 }) {
   const [expanded, setExpanded] = useState(null);
   const id = useId();
-  const converted = status === 'done';
+  const pendingImages = status === 'pending_images';
+  const converted = status === 'done' || pendingImages;
   const files = node.files || [];
   const inspecting = !converted && (!node.wd2md_phase || node.wd2md_phase === 'prepare');
   const waitingForTriage = Boolean(triage);
@@ -714,18 +722,19 @@ function WordPipeline({
     {
       key: 'compare',
       title: '产物比对',
-      label: reviewed ? '已确认' : converted ? '待比对' : 'PDF 与 Markdown',
+      label: reviewed ? '已确认' : pendingImages ? '待补图' : converted ? '待比对' : 'PDF 与 Markdown',
       icon: FileText,
-      tone: reviewed ? 'done' : converted ? 'ready' : 'pending',
+      tone: reviewed ? 'done' : pendingImages ? 'pending_images' : converted ? 'ready' : 'pending',
       action: compare,
     },
     {
       key: 'complete',
       title: '完成',
-      label: reviewed ? '进入 CPD 自动开发' : '打开下一节点',
+      label: reviewed ? '进入 CPD 自动开发' : pendingImages ? '待补图后继续' : '打开下一节点',
       icon: Check,
       tone: reviewed ? 'done' : 'pending',
       action: complete,
+      disabled: pendingImages,
     },
   ];
   return (
@@ -736,7 +745,7 @@ function WordPipeline({
       </header>
       <ol className="pipeline-track" role="list" style={{ '--step-count': nodes.length }}>
         {nodes.map(
-          ({ key, title, label, icon: Icon, tone, action, detail }, index) => (
+          ({ key, title, label, icon: Icon, tone, action, detail, disabled }, index) => (
             <li
               key={key}
               className="pipeline-stop"
@@ -750,6 +759,7 @@ function WordPipeline({
               <button
                 type="button"
                 className="pipeline-step"
+                disabled={disabled}
                 aria-expanded={action ? undefined : expanded === key}
                 aria-controls={action ? undefined : id + '-' + key}
                 onClick={
@@ -775,16 +785,9 @@ function WordPipeline({
                 <span className="pipeline-line" aria-hidden="true" />
               ) : null}
               {detail ? (
-                <div
-                  id={id + '-' + key}
-                  className="pipeline-detail"
-                  data-expanded={expanded === key}
-                  inert={expanded !== key}
-                >
-                  <div className="pipeline-detail-inner">
-                    <div className="pipeline-detail-panel">{detail}</div>
-                  </div>
-                </div>
+                <PipelineDetail id={id + '-' + key} expanded={expanded === key}>
+                  {detail}
+                </PipelineDetail>
               ) : null}
             </li>
           ),
@@ -827,15 +830,7 @@ function ImageTriage({ images, base, runId, busy, submit }) {
       <p>可逐张调整建议分类，也可以把拿不准的图交给 Agent。</p>
       {current ? (
         <div className="triage-viewer">
-          <header className="triage-pagination">
-            <Button disabled={position === 0} onClick={() => setIndex(position - 1)}>
-              <ChevronLeft aria-hidden="true" size={16} /> 上一张
-            </Button>
-            <span role="status">第 {position + 1} 张 / 共 {visible.length} 张</span>
-            <Button disabled={position === visible.length - 1} onClick={() => setIndex(position + 1)}>
-              下一张 <ChevronRight aria-hidden="true" size={16} />
-            </Button>
-          </header>
+          <Pager itemLabel="图片" index={position} count={visible.length} onChange={setIndex} />
           <article className="triage-image">
             {current.preview ? (
               <button type="button" className="triage-thumbnail" onClick={() => setPreview(current.id)}
@@ -848,7 +843,7 @@ function ImageTriage({ images, base, runId, busy, submit }) {
               <small title={current.context}>{current.context || '暂无图题说明'}</small>
               {current.status === 'need_convert' ? <small>源图片需要转换，请在验收时核对。</small> : null}
             </div>
-            <Select label={current.id + ' 的分类'} items={TRIAGE_ROUTES}
+            <Dropdown label={current.id + ' 的分类'} items={TRIAGE_ROUTES}
               value={choices[current.id] ?? current.suggested} disabled={busy}
               onValueChange={(route) => setChoices((previous) => ({ ...previous, [current.id]: route }))} />
           </article>
@@ -935,7 +930,7 @@ function ExecutionCard({
             <Square size={14} />
             停止执行
           </Button>
-        ) : node.status !== 'done' && node.status !== 'question' && !node.triageImages ? (
+        ) : !['done', 'pending_images', 'question'].includes(node.status) && !node.triageImages ? (
           <Button
             kind="primary"
             type="submit"
@@ -948,6 +943,9 @@ function ExecutionCard({
           </Button>
         ) : null}
       </div>
+      {node.status === 'pending_images' ? (
+        <p role="status">还有 {node.pendingFigureIds?.length || 0} 张图待补，请在「产物与比对」重试并合并。</p>
+      ) : null}
       {showHistory ? (
         <ol className="run-history">
           {history.length ? (
@@ -1098,8 +1096,8 @@ export function WorkflowPage({
     );
   const jobState = stage && node?.status;
   const review = workflow?.wordReview;
-  const readyForReview =
-    page === 'word' && jobState === 'done' && node.pdfReady;
+  const pendingWordImages = workflow?.stages.word.status === 'pending_images';
+  const readyForReview = page === 'word' && (jobState === 'done' || pendingWordImages);
   const needsReview = workflow?.stages.word.status === 'done' && !review;
   const reviewPending =
     needsReview && workflow?.stages.develop.status !== 'done';
@@ -1167,7 +1165,7 @@ export function WorkflowPage({
   const upload =
     node && page === 'word' ? (
       <section className="flow-section source-upload">
-        {jobState === 'done' ? (
+        {readyForReview ? (
           <p>源文档已锁定，原文可在产物与比对中下载。</p>
         ) : (
           <label className="upload-tile">
@@ -1309,6 +1307,10 @@ export function WorkflowPage({
                 <Square size={15} />
                 停止运行
               </Button>
+            ) : pendingWordImages ? (
+              <Button kind="primary" onClick={() => navigate('word')}>
+                前往 Word 节点补图 <ArrowRight size={15} />
+              </Button>
             ) : reviewPending ? (
               <Button kind="primary" onClick={() => navigate('word')}>
                 核对 PDF 与 Markdown <ArrowRight size={15} />
@@ -1407,7 +1409,7 @@ export function WorkflowPage({
                 />
               </Tab>
               <Tab value="artifacts" active={tab === 'artifacts'}>
-                {page === 'word' && jobState === 'done' && !node.pdfReady ? (
+                {readyForReview && !node.pdfReady ? (
                   <section className="flow-section">
                     <h2>原文 PDF</h2>
                     <p>
@@ -1443,11 +1445,18 @@ export function WorkflowPage({
                     <WordComparison
                       base={base}
                       digest={workflow.runId}
+                      pdfReady={node.pdfReady}
+                      pendingFigureIds={node.pendingFigureIds || []}
                       revision={workflow.wordRevision}
                       issues={workflow.revisionIssues || []}
                       umlFiles={(node.files || []).filter((name) => /^F[0-9]+\.puml$/.test(name))}
                       sourceImages={(node.files || []).filter((name) => IMAGES.test(name))}
                       revising={workflow.revising}
+                      revisionProgress={workflow.revisionProgress}
+                      revisionActivity={
+                        <ActivityConsole url={base + '/activity/word'} running={Boolean(workflow.revising)}
+                          version={workflow.runId} status={workflow.revising ? 'running' : 'done'} />
+                      }
                       onRevision={async (operation, payload) => {
                         setWorking(true);
                         try {
@@ -1489,9 +1498,10 @@ export function WorkflowPage({
                 />
               </Tab>
             </Tabs>
-            {page === 'develop' && reviewPending ? (
+            {page === 'develop' && (reviewPending || pendingWordImages) ? (
               <section className="flow-section">
-                <p>先对照原文 PDF 与生成的 Markdown，确认后才能开始开发。</p>
+                <p>{pendingWordImages ? '先补齐 Word 节点的待转写技术图，再确认文稿。'
+                  : '先对照原文 PDF 与生成的 Markdown，确认后才能开始开发。'}</p>
                 <Button onClick={() => navigate('word')}>返回 Word 比对</Button>
               </section>
             ) : null}
