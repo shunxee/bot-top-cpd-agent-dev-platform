@@ -5,7 +5,7 @@
 ## 下载和使用
 
 - [安装与使用指南](INSTALLATION.md)
-- [离线安装包与 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/releases/tag/sles15sp7-offline-2026-12-09)
+- [离线安装包与 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/tree/offline-packages)
 
 ## SLES 15 SP7 一键离线安装
 
@@ -14,6 +14,8 @@
 将压缩包及同名 SHA-256 文件拷到部署机后执行：
 
 ```bash
+archive=bot_and_top_cpd_agent_develop_platform-sles15sp7-x86_64.tar.gz
+cat "$archive.part-aa" "$archive.part-ab" > "$archive"
 sha256sum -c bot_and_top_cpd_agent_develop_platform-sles15sp7-x86_64.tar.gz.sha256
 tar -xzf bot_and_top_cpd_agent_develop_platform-sles15sp7-x86_64.tar.gz
 cd bot_and_top_cpd_agent_develop_platform

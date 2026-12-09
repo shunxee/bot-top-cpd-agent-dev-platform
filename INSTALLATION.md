@@ -4,12 +4,13 @@
 
 ## 1. 下载并离线安装
 
-在有 GitHub 仓库权限的电脑上下载[离线安装包和 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/releases/tag/sles15sp7-offline-2026-12-09)，将两个文件拷贝到部署机的同一目录。使用有权读取 CPD 和测试项目目录的普通 Linux 用户安装。部署机需要 Bash 和 OpenSSH 客户端。本包已包含 Python 3.11、Pillow、PyYAML、Pandoc 3.14、OpenCode 1.19.6 和前端构建产物。
+在有 GitHub 仓库权限的电脑上下载[离线安装包和 SHA-256 校验文件](https://github.com/shunxee/bot-top-cpd-agent-dev-platform/tree/offline-packages)，下载两个分卷（`.part-aa`、`.part-ab`）和 SHA-256 文件，将它们拷贝到部署机的同一目录。使用有权读取 CPD 和测试项目目录的普通 Linux 用户安装。部署机需要 Bash 和 OpenSSH 客户端。本包已包含 Python 3.11、Pillow、PyYAML、Pandoc 3.14、OpenCode 1.19.6 和前端构建产物。
 
 在部署机上进入下载目录，执行以下命令。校验失败时，重新拷贝文件后再安装。
 
 ```bash
 archive=bot_and_top_cpd_agent_develop_platform-sles15sp7-x86_64.tar.gz
+cat "$archive.part-aa" "$archive.part-ab" > "$archive" &&
 sha256sum -c "$archive.sha256" &&
   tar -xzf "$archive" &&
   cd bot_and_top_cpd_agent_develop_platform &&
