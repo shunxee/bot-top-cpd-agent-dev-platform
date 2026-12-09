@@ -442,7 +442,7 @@ def prepare_figure(doc: Path, stage: Path, row: Row) -> Figure:
             fig.insert += "\n\n" + reply.mapping
         fig.completed_as, fig.replace_image, fig.ensure_display = "diagram", True, False
     elif reply.kind == "ui" and reply.ui:
-        fig.completed_as, fig.insert = "ui", reply.ui
+        fig.completed_as, fig.insert = "ui", "<!-- wd2md-ui: %s -->\n\n%s" % (fig.fid, reply.ui)
     else:
         reasons = {"diagram": "缺少完整、非空的 plantuml 围栏代码块", "ui": "缺少界面结构规约标题或 Markdown 表格",
                    "other": "回复类型为 other，保留原图，待人工确认"}

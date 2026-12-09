@@ -334,13 +334,21 @@ class Workflow:
                     raise WorkflowError("该 UML 图不存在")
                 if any(issue.get("name") == name and issue["status"] not in ("accepted", "rejected") for issue in issues):
                     raise WorkflowError("该图已有待处理的修订，请在原条目补充")
-                item.update(name=name, before=file.read_text(encoding="utf-8"))
+                item.update(name=name, imageId=name[:-5], before=file.read_text(encoding="utf-8"))
             elif kind in ("text", "table"):
                 start, before = body.get("start"), body.get("before")
                 if type(start) is not int or start < 0 or not isinstance(before, str) or not before.strip():
                     raise WorkflowError("请选择要修订的段落或表格")
                 item.update(start=start, before=before)
-                self.revision_span(folder, state, item)
+                data, _, _ = self.revision_span(folder, state, item)
+                if kind == "table":
+                    prefix = data[max(0, start - 4096):start].decode("utf-8", errors="replace")
+                    match = re.search(
+                        r"(?:<!-- wd2md-ui: (F[0-9]+) -->|!\[(F[0-9]+)\]\(\./assets/[^\n]+\))"
+                        r"\s*### 界面结构规约\s*\Z", prefix,
+                    )
+                    if match:
+                        item["imageId"] = match[1] or match[2]
                 end = start + len(before.encode())
                 for issue in issues:
                     if (issue["kind"] != "uml" and issue["status"] not in ("accepted", "rejected", "stale")
@@ -365,13 +373,17 @@ class Workflow:
                     item.pop(key, None)
                 item["status"] = "pending"
             elif action == "accept" and item["status"] == "draft":
-                self.accept_revision(folder, state, item)
+                self.revision_span(folder, state, item)
+                item["status"] = "approved"
+            elif action == "unapprove" and item["status"] == "approved":
+                item["status"] = "draft"
             else:
                 raise WorkflowError("该修订暂时无法执行此操作")
         self.store(folder, state)
 
-    def revision_span(self, folder, state, item):
-        data = self.artifact(folder, state, "word", "requirements.md").read_bytes()
+    def revision_span(self, folder, state, item, data=None):
+        if data is None:
+            data = self.artifact(folder, state, "word", "requirements.md").read_bytes()
         before = item["before"].encode()
         if item["kind"] == "uml":
             name = re.escape(item["name"].encode())
@@ -396,6 +408,181 @@ class Workflow:
         self.worker = threading.Thread(target=self.generate_revisions, args=(folder, state, profile, pending), daemon=True)
         self.worker.start()
 
+    @staticmethod
+    def image_revision_route(folder, state, item):
+        image_id = item.get("imageId")
+        if not image_id:
+            return None
+        if item["kind"] == "table":
+            return "ui"
+        recorded = state["stages"]["word"].get("imageRoutes", {}).get(image_id)
+        if recorded in ("seq", "fast", "dense"):
+            return recorded
+        doc = folder / "word" / "intermediate" / "work" / "source"
+        before = item["before"]
+        if re.search(r"(?m)^\s*(?:participant|lifeline|activate|deactivate)\b", before):
+            return "seq"
+        if (doc / "analysis" / image_id / "pass1_nodes.md").is_file() or re.search(r"(?m)^\s*'\s*E[A-Z]\d+", before):
+            return "dense"
+        if (doc / "triage.csv").is_file():
+            _, rows = Workflow.triage_table(doc)
+            route = next((row["route"] for row in rows if row["image_id"] == image_id), None)
+            if route in ("seq", "fast", "dense"):
+                return route
+        return "fast"
+
+    def revision_model(self, folder, profile, work, prompt, attachments):
+        output = folder / "word"
+        args, env, close = self.agent(work, prompt, "revision", folder,
+                                      Path(profile["cpdPath"]), Path(profile["testPath"]),
+                                      image=attachments or None)
+        try:
+            with tempfile.TemporaryFile(mode="w+b") as events:
+                try:
+                    self.run_command(args, work, env, events, 600)
+                finally:
+                    events.seek(0)
+                    with (output / "agent.log").open("ab") as log:
+                        shutil.copyfileobj(events, log)
+                events.seek(0)
+                parts = []
+                for line in events:
+                    if not line.startswith(b"{"):
+                        continue
+                    event = json.loads(line)
+                    if event.get("type") == "error":
+                        raise WorkflowError("模型执行失败，请查看 Agent 日志")
+                    if event.get("type") == "text":
+                        parts.append(event.get("part", {}).get("text", ""))
+        finally:
+            close()
+        response = "".join(parts).strip()
+        response = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", response)
+        result = json.loads(response)
+        if not isinstance(result, dict):
+            raise WorkflowError("Agent 未返回有效的修订结果")
+        return result
+
+    @staticmethod
+    def sequence_strips(source, work):
+        from PIL import Image
+        try:
+            with Image.open(source) as original:
+                width, height = original.size
+                if height < 1600 or height < width * 3:
+                    return []
+                size, overlap = 1200, 160
+                length = height - size
+                stride = size - overlap
+                divisions = (length + stride - 1) // stride
+                if divisions >= 24:
+                    raise WorkflowError("原图过长，请将文档中的时序图按流程拆成几张图后重试")
+                starts = [round(index * length / divisions) for index in range(divisions + 1)]
+                strips = []
+                for index, top in enumerate(starts):
+                    bottom = top + size
+                    core_start = (starts[index - 1] + size + top) // 2 if index else 0
+                    core_end = (bottom + starts[index + 1]) // 2 if index + 1 < len(starts) else height
+                    file = work / ("sequence-%02d.png" % (index + 1))
+                    with original.crop((0, top, width, bottom)) as segment:
+                        segment.save(file)
+                    strips.append((file, top, bottom, core_start - top, core_end - top))
+                return strips
+        except (OSError, Image.DecompressionBombError):
+            return []
+
+    @staticmethod
+    def original_diagram(doc, image_id):
+        assets = doc / "assets"
+        if not assets.is_dir() or assets.is_symlink():
+            return None
+        return next((path for path in sorted(assets.glob(image_id + ".*"))
+                     if path.is_file() and not path.is_symlink() and path.suffix.lower() in IMAGE_TYPES), None)
+
+    def read_long_sequence(self, folder, profile, work, source, context, sequence_rules, evidence=()):
+        strips = self.sequence_strips(source, work)
+        if not strips:
+            return None
+        notes = []
+        header = ""
+        output = folder / "word" / "agent.log"
+        for index, (file, top, bottom, core_start, core_end) in enumerate(strips, 1):
+            with output.open("ab") as log:
+                log.write(("\n[WD2MD] 时序长图分段 {}/{} · 原图 Y={}–{}\n".format(
+                    index, len(strips), top, bottom - 1)).encode())
+            prompt = (
+                "识别原图的一个全宽切片，保留原始像素。只输出 JSON 的 replacement 字段，内容为逐行事实记录，"
+                "包括参与者、箭头两端及方向、原样消息、alt/else/loop等开闭边界与条件，按从上到下排序。"
+                "附件像素 Y={} 到 {} 是当前主读区间（左闭右开）。上下重叠区域只用于判断跨段边界，不重复记录事件。"
+                "跨段条件或分支只在它真实出现的片段记录，不补写开头或结尾。看不清处写 [TBD: 区域与原因]，不要猜测。"
+                "第一段记录图头参与者、顺序和横向位置；后续段按原图横向位置和以下图头记录区分生命线。"
+                "\n当前片段 {}/{}，对应原图 Y={}–{}。图头记录：{}"
+            ).format(core_start, core_end, index, len(strips), top, bottom - 1, header)
+            result = self.revision_model(folder, profile, work, prompt, (file,))
+            fact = result.get("replacement")
+            if not isinstance(fact, str) or not fact.strip():
+                fact = "[TBD: 原图 Y={}–{}，该段未能识别]".format(top + core_start, top + core_end - 1)
+            fact = fact.strip()[:12000]
+            if index == 1:
+                header = fact
+            notes.append(fact)
+        prompt = (
+            "使用 WD2MD 时序图规则，把以下按原图顺序排列的片段事实合并成一张 PlantUML。"
+            "保留参与者、消息方向、先后顺序和跨切片的 alt/else/loop 条件与开闭顺序。"
+            "只有确定是重叠边界的同一条消息才合并；不同位置的相同请求保留。"
+            "不猜测缺失文字，将未确认处保留为 [TBD]。修订时只改用户指定的问题。"
+            "忽略原规则中的文件写入模板，本次只返回 JSON：replacement 为完整 PlantUML 源码，"
+            "uncertain 为需要复核的文字说明。仅当当前修订确实缺少关键信息时返回 question，并注明需要哪段或哪个条件。"
+            "\n规则：\n" + sequence_rules + "\n按从上到下的分段记录：\n"
+            + json.dumps(notes, ensure_ascii=False) + "\n任务上下文：\n" + context
+        )
+        return self.revision_model(folder, profile, work, prompt, evidence)
+
+    def routed_revision(self, folder, state, profile, item, work, attachments, context):
+        route = self.image_revision_route(folder, state, item)
+        if not route:
+            return self.revision_model(folder, profile, work, context, attachments)
+        item["imageRoute"] = route
+        skill = self.skill_paths()[WD2MD].parent / "prompts"
+        templates = {
+            "ui": "ui_spec.md", "seq": "diagram/diagram_seq.md", "fast": "diagram/diagram_fast.md",
+            "nodes": "diagram/diagram_pass1.md", "edges": "diagram/diagram_pass2.md",
+            "assemble": "diagram/diagram_pass3.md",
+        }
+        def run(name, task, images):
+            rules = (skill / templates[name]).read_text(encoding="utf-8")
+            return self.revision_model(folder, profile, work,
+                "使用 WD2MD 原子规范 {}。沿用内容约束，以本次任务指定的 JSON 输出替代落盘模板。\n{}\n{}\n{}".format(
+                    templates[name], rules, task, context), images)
+
+        if route == "seq":
+            source = next((path for path in attachments if path.stem == "source"), None)
+            if source:
+                evidence = tuple(path for path in attachments if path != source)
+                result = self.read_long_sequence(folder, profile, work, source, context,
+                                                 (skill / templates["seq"]).read_text(encoding="utf-8"), evidence)
+                if result is not None:
+                    return result
+        if route != "dense":
+            return run(route, "仅返回所选 UI 表格或修订后的完整 PlantUML 源码。已附原图时仅核对相关区域。", attachments)
+        if not attachments:
+            return {"question": "复杂图需要原图或局部截图才能重新核对，请补充截图。"}
+        nodes = run("nodes", "只核对受影响的容器、节点和注释，保留原稿 ID。将结果写进 JSON 的 replacement 字段。", attachments)
+        if nodes.get("question"):
+            return nodes
+        node_notes = nodes.get("replacement")
+        if not isinstance(node_notes, str) or not node_notes.strip():
+            raise WorkflowError("复杂图节点复核未返回有效结果")
+        edges = run("edges", "仅读取本次受影响的连线，沿用节点 ID。把连线核对结果写进 JSON 的 replacement 字段。节点核对结果："
+                    + json.dumps(node_notes[:12000], ensure_ascii=False), attachments)
+        if edges.get("question"):
+            return edges
+        edge_notes = edges.get("replacement")
+        if not isinstance(edge_notes, str) or not edge_notes.strip():
+            raise WorkflowError("复杂图连线复核未返回有效结果")
+        return run("assemble", "仅根据节点和连线复核结果修改原 PlantUML，保留未涉及的节点及连线。"
+                   + json.dumps({"nodes": node_notes[:12000], "edges": edge_notes[:12000]}, ensure_ascii=False), ())
+
     def generate_revisions(self, folder, state, profile, pending):
         area = folder / "revision-drafts"
         output = folder / "word"
@@ -411,7 +598,9 @@ class Workflow:
                         if old.is_file():
                             old.unlink()
                     self.revision_span(folder, state, item)
-                    image = self.revision_image(folder, state, item, work) if item["kind"] == "uml" else None
+                    if item["kind"] == "uml" and not item.get("imageId"):
+                        item["imageId"] = item["name"][:-5]
+                    image = self.revision_image(folder, state, item, work) if item.get("imageId") else None
                     item["sourceImage"] = bool(image)
                     evidence = work / ("evidence" + item["evidence"]) if item.get("evidence") else None
                     attachments = tuple(path for path in (image, evidence) if path and path.is_file())
@@ -423,31 +612,7 @@ class Workflow:
                         "表格保留 Markdown 表头和分隔行。PlantUML 返回源码，不要套 Markdown 围栏。"
                         "\n" + json.dumps({k: item.get(k) for k in ("kind", "before", "feedback", "page")}, ensure_ascii=False)
                     )
-                    args, env, close = self.agent(work, prompt, "revision", folder,
-                                                  Path(profile["cpdPath"]), Path(profile["testPath"]), image=attachments or None)
-                    try:
-                        with tempfile.TemporaryFile(mode="w+b") as events:
-                            try:
-                                self.run_command(args, work, env, events, 600)
-                            finally:
-                                events.seek(0)
-                                with (output / "agent.log").open("ab") as log:
-                                    shutil.copyfileobj(events, log)
-                            events.seek(0)
-                            parts = []
-                            for line in events:
-                                if not line.startswith(b"{"):
-                                    continue
-                                event = json.loads(line)
-                                if event.get("type") == "error":
-                                    raise WorkflowError("模型执行失败，请查看 Agent 日志")
-                                if event.get("type") == "text":
-                                    parts.append(event.get("part", {}).get("text", ""))
-                    finally:
-                        close()
-                    response = "".join(parts).strip()
-                    response = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", response)
-                    result = json.loads(response)
+                    result = self.routed_revision(folder, state, profile, item, work, attachments, prompt)
                     question = result.get("question")
                     if isinstance(question, str) and question.strip():
                         item.update(status="question", message=question.strip()[:2000])
@@ -466,6 +631,9 @@ class Workflow:
                             if len(rows) < 2 or "|" not in rows[0] or not re.fullmatch(r"[|:\- \t]+", rows[1]):
                                 raise WorkflowError("修订稿未保留 Markdown 表格结构")
                         item.update(status="draft", after=after)
+                        uncertainty = result.get("uncertain")
+                        if isinstance(uncertainty, str) and uncertainty.strip():
+                            item["message"] = uncertainty.strip()[:2000]
                 except Exception as error:
                     item.update(status="error", message=str(error)[:1000])
                 with self.lock:
@@ -482,7 +650,7 @@ class Workflow:
         bundle = self.artifact(folder, state, "word", "wd2md-delivery.zip")
         if not bundle.is_file():
             return None
-        fid = item["name"].split(".")[0]
+        fid = item["imageId"]
         with zipfile.ZipFile(str(bundle)) as archive:
             for member in archive.infolist():
                 path = Path(member.filename)
@@ -520,10 +688,24 @@ class Workflow:
                     raise WorkflowError("新版 PlantUML 未通过本地渲染检查")
         return (work / "after.png").is_file()
 
-    def accept_revision(self, folder, state, item):
-        data, start, end = self.revision_span(folder, state, item)
-        after = item["after"].encode()
-        revised = data[:start] + after + data[end:]
+    def merge_revisions(self, profile, body):
+        folder, state, issues = self.revision_context(profile, body)
+        approved = [item for item in issues if item["status"] == "approved"]
+        if not approved:
+            raise WorkflowError("请先认可至少一项修订")
+        if any(item["status"] not in ("approved", "accepted", "rejected") for item in issues):
+            raise WorkflowError("请先认可或驳回所有待处理修订")
+        data = self.artifact(folder, state, "word", "requirements.md").read_bytes()
+        edits = []
+        for item in approved:
+            _, start, end = self.revision_span(folder, state, item, data)
+            edits.append((start, end, item["after"].encode()))
+        edits.sort(key=lambda edit: edit[0])
+        if any(left[1] > right[0] for left, right in zip(edits, edits[1:])):
+            raise WorkflowError("修订范围重叠，请驳回其中一项再合并")
+        revised = data
+        for start, end, after in reversed(edits):
+            revised = revised[:start] + after + revised[end:]
         if len(revised) > 2 * 1024 * 1024:
             raise WorkflowError("修订后 Markdown 超过 2 MiB")
         root = folder / "revisions"
@@ -541,45 +723,49 @@ class Workflow:
             replacements = {"document.md": revised}
             report = self.artifact(folder, state, "word", "review_report.md")
             if report.is_file():
-                label = item.get("name") or ("表格" if item["kind"] == "table" else "文本段落")
                 report_text = report.read_text(encoding="utf-8").rstrip()
                 if "## 已接受的局部修订" not in report_text:
                     report_text += "\n\n## 已接受的局部修订"
-                feedback = " ".join(item["feedback"].split())
-                report_data = (report_text + "\n- " + label + " · " + feedback.replace("<", "&lt;") + "\n").encode()
+                for item in approved:
+                    label = item.get("name") or ("表格" if item["kind"] == "table" else "文本段落")
+                    feedback = " ".join(item["feedback"].split()).replace("<", "&lt;")
+                    report_text += "\n- " + label + " · " + feedback
+                report_data = (report_text + "\n").encode()
                 (staging / "review_report.md").write_bytes(report_data)
                 replacements["review_report.md"] = report_data
-            if item["kind"] == "uml":
+            excluded = set()
+            for item in approved:
+                if item["kind"] != "uml":
+                    continue
                 name = item["name"]
-                uml = after + b"\n"
+                uml = item["after"].encode() + b"\n"
                 (staging / name).write_bytes(uml)
                 replacements["diagrams/" + name] = uml
                 png = folder / "revision-drafts" / item["id"] / "after.png"
+                generated = name.replace(".puml", ".png")
+                published = staging / ("wd2md-" + name.replace(".puml", "-uml.png"))
                 if item.get("rendered") and png.is_file():
-                    generated = name.replace(".puml", ".png")
-                    (staging / ("wd2md-" + name.replace(".puml", "-uml.png"))).write_bytes(png.read_bytes())
-                    replacements["diagrams/" + generated] = png.read_bytes()
+                    image = png.read_bytes()
+                    published.write_bytes(image)
+                    replacements["diagrams/" + generated] = image
+                else:
+                    if published.is_file():
+                        published.unlink()
+                    excluded.add("diagrams/" + generated)
             bundle = self.artifact(folder, state, "word", "wd2md-delivery.zip")
             if bundle.is_file():
                 with zipfile.ZipFile(str(bundle)) as original, zipfile.ZipFile(
                         str(staging / bundle.name), "w", zipfile.ZIP_DEFLATED) as target:
                     for entry in original.infolist():
-                        if entry.filename not in replacements:
+                        if entry.filename not in replacements and entry.filename not in excluded:
                             target.writestr(entry, original.read(entry))
                     for name, content in replacements.items():
                         target.writestr(name, content)
             os.replace(str(staging), str(root / generation))
         state["wordRevision"] = generation
-        item["status"] = "accepted"
-        shift = len(after) - (end - start)
-        for issue in state.get("revisionIssues", ()):
-            if issue["kind"] == "uml" or issue["status"] in ("accepted", "rejected", "stale"):
-                continue
-            if issue["start"] >= end:
-                issue["start"] += shift
-            elif issue["start"] + len(issue["before"].encode()) > start:
-                issue["status"] = "stale"
-                issue["message"] = "其他修订改动了同一位置，请重新选择。"
+        for item in approved:
+            item["status"] = "accepted"
+        self.store(folder, state)
 
     def review(self, profile, notes):
         self.idle()
@@ -592,7 +778,7 @@ class Workflow:
             raise WorkflowError("比对备注不能超过 4000 字")
         source = folder / "input" / "source.pdf"
         if any(issue["status"] not in ("accepted", "rejected") for issue in state.get("revisionIssues", ())):
-            raise WorkflowError("请先处理待修订清单中的全部条目")
+            raise WorkflowError("请先处理并合并待修订清单中的全部条目")
         draft = self.artifact(folder, state, "word", "requirements.md")
         if not source.is_file() or not draft.is_file() or draft.is_symlink():
             raise WorkflowError("比对需要原文 PDF 和生成的 Markdown")
@@ -611,6 +797,43 @@ class Workflow:
         pointer = root / "current.json"
         if pointer.is_file():
             pointer.unlink()
+
+    def restart_stage(self, profile, stage, run_id):
+        self.idle()
+        root, folder, state = self.location(profile)
+        if not folder or run_id != folder.name:
+            raise WorkflowError("运行已变更，请刷新后重试")
+        index = STAGES.index(stage)
+        new = root / secrets.token_hex(8)
+        new.mkdir()
+        try:
+            # Copy only the materials still needed before the selected node.
+            names = ["input"] + list(STAGES[:index])
+            if index:
+                names.extend(("revisions", "revision-drafts"))
+            for name in names:
+                source = folder / name
+                if source.is_dir() and not source.is_symlink():
+                    shutil.copytree(str(source), str(new / name), symlinks=True)
+            for name in STAGES[index:]:
+                previous = state["stages"][name]
+                state["stages"][name] = self.fresh()["stages"][name]
+                for key in ("skill", "prompt", "pipeline"):
+                    if key in previous:
+                        state["stages"][name][key] = previous[key]
+            if index == 0:
+                for key in ("wordReview", "wordRevision", "revisionIssues", "revising"):
+                    state.pop(key, None)
+            if state.get("deliveryCommit"):
+                state["deliveryHead"] = state["deliveryCommit"]
+            for key in ("tested", "deliveryCommit", "push"):
+                state.pop(key, None)
+            self.store(new, state)
+            save(root / "current.json", {"run": new.name})
+        except Exception:
+            shutil.rmtree(str(new), ignore_errors=True)
+            raise
+        shutil.rmtree(str(folder))
 
     def upload_word_review_input(self, profile, target, blob):
         self.idle()
@@ -775,7 +998,7 @@ class Workflow:
         finally:
             close()
 
-    def transcribe_triage(self, folder, cpd, tests, doc, output, skill):
+    def transcribe_triage(self, folder, cpd, tests, doc, output, skill, routes, profile):
         _, rows = self.triage_table(doc)
         prompts = skill.parent / "prompts"
         simple = {"ui": "ui_spec.md", "seq": "diagram/diagram_seq.md",
@@ -789,7 +1012,8 @@ class Workflow:
                 image_id = row["image_id"]
                 target = replies / (image_id + ".md")
                 image = self.triage_image(doc, row)
-                if not image or target.is_file():
+                source = self.original_diagram(doc, image_id) if route == "seq" else None
+                if not (image or source) or target.is_file():
                     continue
 
                 def run(template, destination, attachment, extra=""):
@@ -803,15 +1027,48 @@ class Workflow:
                     return self.wd2md_session(folder, cpd, tests, output, prompt, attachment)
 
                 selected = route
+                def run_sequence():
+                    original = self.original_diagram(doc, image_id) or image
+                    work = doc / "analysis" / image_id
+                    work.mkdir(parents=True, exist_ok=True)
+                    result = self.read_long_sequence(
+                        folder, profile, work, original,
+                        "首次转换时序图 " + image_id + "。无法确定的细节需标注，保留已辨认出的消息。",
+                        (prompts / simple["seq"]).read_text(encoding="utf-8"),
+                    )
+                    if result is not None:
+                        routes[image_id] = "seq"
+                        code = result.get("replacement")
+                        if not isinstance(code, str) or not self.revision_uml_safe(code.strip()):
+                            with (output / "agent.log").open("ab") as log:
+                                detail = result.get("question") or "分段处理未输出有效 PlantUML"
+                                log.write(("\n[WD2MD] {}：{}\n".format(image_id, detail)).encode())
+                            return True
+                        uncertain = result.get("uncertain")
+                        note = uncertain.strip()[:4000] if isinstance(uncertain, str) else ""
+                        note = " ".join(note.split()) if note else ("含 [TBD]，请核对原图" if "[TBD" in code else "无")
+                        target.write_text("image_id: {}\nimage_type: diagram\ndiagram_subtype: seq\n\n".format(image_id)
+                                          + "```plantuml\n" + code.strip() + "\n```\n\n### 不确定项\n- " + note + "\n",
+                                          encoding="utf-8")
+                        return True
+                    return False
+
+                if selected == "seq" and run_sequence():
+                    continue
+                if not image:
+                    continue
                 if selected in simple:
                     answer = run(simple[selected], target, image)
                     mismatch = re.search(r"TYPE_MISMATCH:\s*(ui|seq|diagram)", answer)
                     if mismatch:
                         selected = {"diagram": "fast"}.get(mismatch[1], mismatch[1])
                         if selected != route:
+                            if selected == "seq" and run_sequence():
+                                continue
                             answer = run(simple[selected], target, image)
                     if selected == "fast" and "NEED_MULTIPASS" in answer:
                         selected = "dense"
+                routes[image_id] = selected
                 if selected == "dense" and not target.is_file():
                     analysis = doc / "analysis" / image_id
                     analysis.mkdir(parents=True, exist_ok=True)
@@ -991,7 +1248,7 @@ class Workflow:
             state["baseline"] = head(cpd)
             state["cpd"] = str(cpd)
             self.store(folder, state)
-        if stage in ("develop", "release") and (state.get("cpd") != str(cpd) or state.get("baseline") != head(cpd)):
+        if stage in ("develop", "release") and (state.get("cpd") != str(cpd) or state.get("deliveryHead", state.get("baseline")) != head(cpd)):
             raise WorkflowError("项目 HEAD 已变更，无法继续当前工作流")
         question_file = output / "questions.json"
         if question_file.exists():
@@ -1024,7 +1281,7 @@ class Workflow:
             with self.lock:
                 node.pop("triagePending", None)
                 self.store(folder, state)
-            self.transcribe_triage(folder, cpd, tests, doc, output, skill)
+            self.transcribe_triage(folder, cpd, tests, doc, output, skill, node.setdefault("imageRoutes", {}), profile)
         context = dict(stage=stage, skill=str(skill),
                        output=str(output), word_input=str(folder / "input"),
                        confirmed_requirements=str(confirmed),
@@ -1186,8 +1443,10 @@ class Workflow:
             fingerprint, _, _ = code_snapshot(cpd, state["baseline"])
             if fingerprint != state["tested"]:
                 raise WorkflowError("源码自 IT 通过后已修改，无法推送")
-            git(cpd, "add", "-A", "--", ".")
-            git(cpd, "commit", "-m", "Deliver tested CPD workflow changes")
+            if not (state.get("deliveryHead") == head(cpd)
+                    and not git(cpd, "status", "--porcelain", "--untracked-files=all")):
+                git(cpd, "add", "-A", "--", ".")
+                git(cpd, "commit", "-m", "Deliver tested CPD workflow changes")
             commit = head(cpd)
             state["deliveryCommit"] = commit
             self.store(folder, state)

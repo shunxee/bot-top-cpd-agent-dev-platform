@@ -164,7 +164,7 @@ export function Home({ navigate }) {
           <h2 id="home-notes-title">在关键节点保留人工确认</h2>
           <p>
             转换后，可并排对照 Word 原文 PDF 与生成的 Markdown，检查需求条目、表格和流程图。
-            两栏可同步滚动，也能单独微调位置。确认过的 Markdown 和审阅备注会随工作流交给 CPD 开发节点。
+            两栏可同步滚动，也能单独微调位置。确认过的 Markdown 会随工作流交给 CPD 开发节点。
           </p>
         </header>
         <div className="home-review">
@@ -176,7 +176,7 @@ export function Home({ navigate }) {
           <article>
             <FileSearch size={22} aria-hidden="true" />
             <h3>原文与产物比对</h3>
-            <p>并排核对原文 PDF 和 Markdown，按需切换渲染与 Raw，再把确认稿和备注传给开发节点。</p>
+            <p>并排核对原文 PDF 和 Markdown，按需切换渲染与 Raw，再把确认稿传给开发节点。</p>
           </article>
         </div>
       </section>
@@ -397,45 +397,61 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
         <h2 id={headingId}>产物与比对</h2>
         {intermediateTools}
       </div>
-      {images.length ? (
-        <div className="diagram-grid">
-          {images.map(([group, name]) => {
-            const download = '/api/' + url(group, name);
-            return (
-              <article className="diagram-card" key={group + name}>
-                <button
-                  className="diagram-thumbnail"
-                  aria-label={'预览 ' + name}
-                  onClick={() => setZoom({ name, download })}
-                >
-                  <img
-                    loading="lazy"
-                    src={download + '?preview=1'}
-                    alt={name}
-                  />
-                </button>
-                <div className="diagram-caption">
-                  <strong>{name}</strong>
-                  <Button
-                    aria-label={'放大 ' + name}
-                    onClick={() => setZoom({ name, download })}
-                  >
-                    <ZoomIn size={16} />
-                  </Button>
-                  <a
-                    className="button secondary"
-                    href={download}
-                    download
-                    aria-label={'下载 ' + name}
-                  >
-                    <ArrowDownToLine size={16} />
-                  </a>
-                </div>
-              </article>
-            );
-          })}
+      <div className="artifact-columns">
+        <div className="artifact-image-column">
+          <h3>图片</h3>
+          {images.length ? (
+            <div className="artifact-thumbnails">
+              {images.map(([group, name]) => {
+                const download = '/api/' + url(group, name);
+                return (
+                  <article className="diagram-card" key={group + '/' + name}>
+                    <button type="button" className="diagram-thumbnail" aria-label={'放大 ' + name}
+                      onClick={() => setZoom({ name, download })}>
+                      <img loading="lazy" src={download + '?preview=1'} alt={name} />
+                    </button>
+                    <div className="diagram-caption">
+                      <strong>{name}</strong>
+                      <a className="button secondary" href={download} download aria-label={'下载原图 ' + name}>
+                        <ArrowDownToLine size={15} /> 下载原图
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : <p>暂无图片产物。</p>}
         </div>
-      ) : null}
+        <div className="artifact-file-column">
+          <h3>文本与其他文件</h3>
+          <ul className="artifact-list">
+            {entries.map(([group, name]) => (
+              <li key={group + name}>
+                <FileText size={16} />
+                <span>{name}</span>
+                {TEXT.test(name) ? (
+                  <Button onClick={() => setSelected([group, name])}>查看</Button>
+                ) : null}
+                <a
+                  className="button secondary"
+                  href={'/api/' + url(group, name)}
+                  download
+                >
+                  <ArrowDownToLine size={15} />
+                  下载
+                </a>
+              </li>
+            ))}
+          </ul>
+          {selected ? (
+            <div className="selected-artifact">
+              <h3>{selected[1]}</h3>
+              <TextPreview key={selected.join('/')} url={url(...selected)} />
+            </div>
+          ) : null}
+          {!entries.length ? <p>暂无文本或其他文件。</p> : null}
+        </div>
+      </div>
       {zoom ? (
         <Modal wide title={zoom.name} close={() => setZoom(null)}>
           <div className="diagram-preview">
@@ -448,31 +464,6 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
             </a>
           </div>
         </Modal>
-      ) : null}
-      <ul className="artifact-list">
-        {entries.map(([group, name]) => (
-          <li key={group + name}>
-            <FileText size={16} />
-            <span>{name}</span>
-            {TEXT.test(name) ? (
-              <Button onClick={() => setSelected([group, name])}>查看</Button>
-            ) : null}
-            <a
-              className="button secondary"
-              href={'/api/' + url(group, name)}
-              download
-            >
-              <ArrowDownToLine size={15} />
-              下载
-            </a>
-          </li>
-        ))}
-      </ul>
-      {selected ? (
-        <div className="selected-artifact">
-          <h3>{selected[1]}</h3>
-          <TextPreview key={selected.join('/')} url={url(...selected)} />
-        </div>
       ) : null}
     </section>
   );
@@ -1214,11 +1205,39 @@ export function WorkflowPage({
         ) : null}
       </section>
     ) : null;
+  const stageIndex = STAGES.indexOf(stage);
+  const previousStage = STAGES[stageIndex - 1];
+  const followingStage = STAGES[stageIndex + 1];
+  const canRestart = Boolean(workflow?.runId && node && (
+    node.status !== 'pending' || node.attempts?.length
+  ));
   const header = stage ? (
     <Heading title={stage.name} text={stage.detail}>
-      <Button onClick={() => navigate('workspace')}>
-        返回工作台 <ArrowRight size={15} />
-      </Button>
+      <div className="workflow-heading-actions">
+        <ConfirmButton
+          label="重新开始"
+          detail={followingStage
+            ? '将清除当前节点及后续节点的运行记录和产物。保留已上传原文、节点配置和业务项目中的文件。'
+            : '将清除此节点的运行记录和产物。保留前序结果、流水线配置和业务项目中的文件。'}
+          disabled={!canRestart || busy}
+          confirmKind="danger"
+          confirmText="确认重新开始"
+          onConfirm={async () => {
+            await post(page + '/restart', { run: workflow.runId });
+            setLiveTokens(null);
+            setTab('run');
+          }}
+        >重新开始</ConfirmButton>
+        <Button disabled={!previousStage} onClick={() => navigate(previousStage.id)}>
+          <ChevronLeft size={15} /> 上一个流程
+        </Button>
+        <Button disabled={!followingStage} onClick={() => navigate(followingStage.id)}>
+          下一个流程 <ChevronRight size={15} />
+        </Button>
+        <Button onClick={() => navigate('workspace')}>
+          返回工作台 <ArrowRight size={15} />
+        </Button>
+      </div>
     </Heading>
   ) : (
     <Heading
@@ -1443,13 +1462,12 @@ export function WorkflowPage({
                       }}
                       confirmed={review}
                       busy={busy}
-                      onConfirm={(notes) =>
-                        action(() => post('word/review', { notes }))
-                      }
+                      onConfirm={() => action(() => post('word/review'))}
                     />
                   </Suspense>
                 ) : null}
                 <Artifacts
+                  key={workflow.runId + page}
                   base={base}
                   stage={page}
                   files={node.files}

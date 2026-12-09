@@ -515,7 +515,9 @@ class Handler(BaseHTTPRequestHandler):
                     if ACTIVE and ACTIVE.process.poll() is None:
                         raise RequestError("请先结束当前交互式终端", 409)
                     WORKFLOW.start_revisions(profile, body)
-                elif action in ("add", "update", "accept", "reject"):
+                elif action == "merge":
+                    WORKFLOW.merge_revisions(profile, body)
+                elif action in ("add", "update", "accept", "unapprove", "reject"):
                     WORKFLOW.edit_revision(profile, action, body)
                 else:
                     raise RequestError("未知修订操作", 404)
@@ -555,6 +557,11 @@ class Handler(BaseHTTPRequestHandler):
             if len(route) == 2 and route[0] in STAGES and method == "POST":
                 stage, action = route
                 body = self.json_body()
+                if action == "restart":
+                    if ACTIVE and ACTIVE.process.poll() is None:
+                        raise RequestError("请先结束当前交互式终端", 409)
+                    WORKFLOW.restart_stage(profile, stage, body.get("run"))
+                    return self.reply(200, WORKFLOW.view(profile))
                 if action == "settings":
                     WORKFLOW.update(profile, stage, body)
                     return self.reply(200, WORKFLOW.view(profile))

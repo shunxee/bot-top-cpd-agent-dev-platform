@@ -57,12 +57,15 @@ function PdfPage({ document, number, scrollRoot }) {
   );
 }
 
+const IMAGE_ROUTE_LABELS = { ui: '界面规约', seq: '时序图', fast: '普通技术图', dense: '复杂图' };
+
 const REVISION_LABELS = {
   pending: '待生成',
   question: '需要补充',
   error: '生成失败',
   draft: '待确认',
-  accepted: '已接受',
+  approved: '已认可 · 待合并',
+  accepted: '已合并',
   rejected: '已驳回',
   stale: '位置已变化',
 };
@@ -145,6 +148,10 @@ function RevisionEditor({ target, busy, close, submit }) {
 function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, edit, showPage }) {
   const [opened, setOpened] = useState(null);
   const pending = issues.some((issue) => issue.status === 'pending');
+  const approvedCount = issues.filter((issue) => issue.status === 'approved').length;
+  const canMerge = approvedCount > 0 && issues.every(({ status }) =>
+    status === 'approved' || status === 'accepted' || status === 'rejected',
+  );
   return (
     <section className="revision-list" aria-labelledby="revision-list-title">
       <div className="review-toolbar">
@@ -176,6 +183,7 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
             {opened === id ? (
               <div className="revision-issue-detail">
                 {page ? <Button onClick={() => showPage(page)}>查看原文第 {page} 页</Button> : null}
+                {issue.imageRoute ? <p>使用 {IMAGE_ROUTE_LABELS[issue.imageRoute]}修订规范</p> : null}
                 {message ? <p role="status">{message}</p> : null}
                 {figures.length ? <div className="revision-figures">
                   {figures.map(([variant, label]) => <figure key={variant}>
@@ -190,7 +198,9 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
                 {!resolved && !confirmed ? (
                   <div className="flow-actions">
                     {status === 'draft' ? <Button kind="primary" disabled={busy}
-                      onClick={() => submit('accept', { id })}>接受修订</Button> : null}
+                      onClick={() => submit('accept', { id })}>认可修订</Button> : null}
+                    {status === 'approved' ? <Button disabled={busy}
+                      onClick={() => submit('unapprove', { id })}>取消认可</Button> : null}
                     {status !== 'stale' ? <Button disabled={busy} onClick={() => edit(issue)}>补充说明</Button> : null}
                     <Button disabled={busy} onClick={() => submit('reject', { id })}>驳回</Button>
                   </div>
@@ -200,6 +210,13 @@ function RevisionList({ issues, base, runId, busy, revising, confirmed, submit, 
           </article>
         );
       })}
+      {!confirmed ? (
+        <div className="revision-merge-actions">
+          {approvedCount > 0 ? <p>{canMerge ? '已认可 ' + approvedCount + ' 项，合并后将更新 Markdown。' : '请先认可或驳回其余修订。'}</p> : null}
+          <Button kind="primary" disabled={busy || !canMerge}
+            onClick={() => submit('merge', {})}>合并修改至 MD</Button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -305,146 +322,137 @@ export default function WordComparison({
   }, [sync]);
 
   return (
-    <section className="flow-section word-review">
-      <div className="review-toolbar">
-        <div>
-          <h2>核对原文与 Markdown</h2>
-          <p>
-            滚轮同步移动相同距离。按住 Shift
-            可单栏微调，也可拖动任一栏的滚动条。
-          </p>
+    <>
+      <section className="flow-section word-review">
+        <div className="review-toolbar">
+          <div>
+            <h2>核对原文与 Markdown</h2>
+            <p>
+              滚轮同步移动相同距离。按住 Shift
+              可单栏微调，也可拖动任一栏的滚动条。
+            </p>
+          </div>
+          <Switch checked={sync} onCheckedChange={setSync}>同步滚动</Switch>
         </div>
-        <Switch checked={sync} onCheckedChange={setSync}>同步滚动</Switch>
-      </div>
-      <div className="review-panes">
-        <div>
-          <div className="review-pane-title">
-            <strong>Word 原文 · PDF</strong>
-            <a
-              className="button secondary"
-              href={'/api/' + base + '/files/input/source.pdf'}
-              download
+        <div className="review-panes">
+          <div>
+            <div className="review-pane-title">
+              <strong>Word 原文 · PDF</strong>
+              <a
+                className="button secondary"
+                href={'/api/' + base + '/files/input/source.pdf'}
+                download
+              >
+                下载 PDF
+              </a>
+            </div>
+            <div
+              ref={left}
+              tabIndex={0}
+              className="review-scroll pdf-scroll"
+              aria-label="原文 PDF"
             >
-              下载 PDF
-            </a>
-          </div>
-          <div
-            ref={left}
-            tabIndex={0}
-            className="review-scroll pdf-scroll"
-            aria-label="原文 PDF"
-          >
-            {pdfError ? (
-              <p role="alert">{pdfError}</p>
-            ) : pdf ? (
-              Array.from({ length: pdf.numPages }, (_, index) => (
-                <PdfPage
-                  key={index}
-                  document={pdf}
-                  number={index + 1}
-                  scrollRoot={left}
-                />
-              ))
-            ) : (
-              <p>正在加载 PDF…</p>
-            )}
-          </div>
-        </div>
-        <div>
-          <div className="review-pane-title">
-            <strong>生成的 Markdown</strong>
-            <div className="review-mode" aria-label="Markdown 显示方式">
-              <button
-                aria-pressed={mode === 'render'}
-                onClick={() => setMode('render')}
-              >
-                渲染
-              </button>
-              <button
-                aria-pressed={mode === 'raw'}
-                onClick={() => setMode('raw')}
-              >
-                Raw
-              </button>
+              {pdfError ? (
+                <p role="alert">{pdfError}</p>
+              ) : pdf ? (
+                Array.from({ length: pdf.numPages }, (_, index) => (
+                  <PdfPage
+                    key={index}
+                    document={pdf}
+                    number={index + 1}
+                    scrollRoot={left}
+                  />
+                ))
+              ) : (
+                <p>正在加载 PDF…</p>
+              )}
             </div>
           </div>
-          <div
-            ref={right}
-            tabIndex={0}
-            className="review-scroll markdown-review"
-            aria-label="生成的 Markdown"
-          >
-            {mdError ? (
-              <p role="alert">{mdError}</p>
-            ) : content === null ? (
-              <p>正在加载 Markdown…</p>
-            ) : mode === 'raw' ? (
-              <pre>{content}</pre>
-            ) : (
-              <Markdown
-                remarkPlugins={[remarkGfm]}
-                skipHtml
-                components={components}
-              >
-                {content}
-              </Markdown>
-            )}
+          <div>
+            <div className="review-pane-title">
+              <strong>生成的 Markdown</strong>
+              <div className="review-mode" aria-label="Markdown 显示方式">
+                <button
+                  aria-pressed={mode === 'render'}
+                  onClick={() => setMode('render')}
+                >
+                  渲染
+                </button>
+                <button
+                  aria-pressed={mode === 'raw'}
+                  onClick={() => setMode('raw')}
+                >
+                  Raw
+                </button>
+              </div>
+            </div>
+            <div
+              ref={right}
+              tabIndex={0}
+              className="review-scroll markdown-review"
+              aria-label="生成的 Markdown"
+            >
+              {mdError ? (
+                <p role="alert">{mdError}</p>
+              ) : content === null ? (
+                <p>正在加载 Markdown…</p>
+              ) : mode === 'raw' ? (
+                <pre>{content}</pre>
+              ) : (
+                <Markdown
+                  remarkPlugins={[remarkGfm]}
+                  skipHtml
+                  components={components}
+                >
+                  {content}
+                </Markdown>
+              )}
+            </div>
           </div>
         </div>
-      </div>
-      {!confirmed && umlFiles.length ? (
-        <div className="revision-uml">
-          <strong>按图号修订 UML</strong>
-          {umlFiles.map((name) => {
-            const id = name.slice(0, -5);
-            const original = sourceImages.find((file) => file.startsWith('wd2md-' + id + '.'));
-            return (
-              <Button key={name} disabled={busy} onClick={() => setTarget({
-                kind: 'uml', name,
-                original: original ? '/api/' + base + '/files/word/' + encodeURIComponent(original) + '?preview=1' : null,
-              })}>修订 {id}</Button>
-            );
-          })}
-        </div>
-      ) : null}
-      <RevisionList issues={issues} base={base} runId={digest} busy={busy}
-        revising={revising} confirmed={confirmed} submit={onRevision} edit={setTarget}
-        showPage={(page) => {
-          const pane = left.current;
-          const element = pane.querySelector('[data-page="' + page + '"]');
-          if (element) {
-            pane.scrollTop += element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-            pane.focus({ preventScroll: true });
-          }
-        }} />
-      {target ? <RevisionEditor target={target} busy={busy} close={() => setTarget(null)} submit={onRevision} /> : null}
-      {confirmed ? (
-        <p className="review-confirmed">
-          已确认比对。这份 Markdown 和下方备注将传给 CPD 自动开发节点。
-          {confirmed.notes ? ' 备注：' + confirmed.notes : ''}
-        </p>
-      ) : (
-        <form
-          className="form review-submit"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onConfirm(new FormData(event.currentTarget).get('notes'));
-          }}
-        >
-          <label className="field">
-            比对备注（可选）
-            <textarea name="notes" rows={3} maxLength={4000} />
-          </label>
-          <div>
-            <Button
-              kind="primary"
-              disabled={busy || unresolved || !pdf || content === null || Boolean(mdError)}
-            >
-              确认比对并交给 CPD 开发
+        {confirmed ? (
+          <p className="review-confirmed">
+            文稿已确认，将传给 CPD 自动开发节点。
+          </p>
+        ) : (
+          <div className="review-submit">
+            <Button type="button" kind="primary" onClick={onConfirm}
+              disabled={busy || unresolved || !pdf || content === null || Boolean(mdError)}>
+              确认文稿无误
             </Button>
           </div>
-        </form>
-      )}
-    </section>
+        )}
+      </section>
+      <section className="flow-section word-revisions" aria-labelledby="word-revisions-title">
+        <h2 id="word-revisions-title">文档修订</h2>
+        {!confirmed && umlFiles.length ? (
+          <div className="revision-uml">
+            <strong>按图号修订 UML</strong>
+            {umlFiles.map((name) => {
+              const id = name.slice(0, -5);
+              const original = sourceImages.find((file) => file.startsWith('wd2md-' + id + '.'));
+              return (
+                <Button key={name} disabled={busy} onClick={() => setTarget({
+                  kind: 'uml', name,
+                  original: original ? '/api/' + base + '/files/word/' + encodeURIComponent(original) + '?preview=1' : null,
+                })}>修订 {id}</Button>
+              );
+            })}
+          </div>
+        ) : null}
+        <RevisionList issues={issues} base={base} runId={digest} busy={busy}
+          revising={revising} confirmed={confirmed} submit={onRevision} edit={setTarget}
+          showPage={(page) => {
+            const pane = left.current;
+            const element = pane.querySelector('[data-page="' + page + '"]');
+            if (element) {
+              pane.scrollTop += element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+              pane.scrollIntoView({ block: 'nearest' });
+              pane.focus({ preventScroll: true });
+            }
+          }} />
+      </section>
+      {target ? <RevisionEditor target={target} busy={busy} close={() => setTarget(null)} submit={onRevision} /> : null}
+    </>
   );
 }
