@@ -260,7 +260,7 @@ export function ModelPage({ state, openModel, activateModel }) {
               <Status ready={source.id === state.activeSource}>
                 {source.id === state.activeSource
                   ? '当前使用'
-                  : source.hasKey
+                  : source.ready
                     ? '已配置'
                     : '待配置'}
               </Status>
@@ -268,6 +268,8 @@ export function ModelPage({ state, openModel, activateModel }) {
             <dl>
               <dt>API 地址</dt>
               <dd>{source.baseURL}</dd>
+              <dt>认证方式</dt>
+              <dd>{source.authMode === 'none' ? '无需认证' : 'API Key'}</dd>
             </dl>
             <div className="flow-actions model-source-actions">
               <Button onClick={() => openModel(source)}>
@@ -277,7 +279,7 @@ export function ModelPage({ state, openModel, activateModel }) {
               {source.id !== state.activeSource ? (
                 <Button
                   kind="primary"
-                  disabled={!source.hasKey}
+                  disabled={!source.ready}
                   onClick={() => activateModel(source.id)}
                 >
                   设为当前模型源

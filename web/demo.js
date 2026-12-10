@@ -9,10 +9,10 @@ export const demoState = {
     lowers: hosts(index + 2), cpdPath: '/srv/demo/cpd', testPath: '/srv/demo/cpd-tests',
   })),
   sources: [
-    { id: 'starmind', name: 'StarMind 演示', model: 'GLM5.3-Flash', baseURL: 'https://modelgate.example/v1', hasKey: true },
-    { id: 'demo-vision', name: '视觉模型示例', model: 'vision-demo', baseURL: 'https://vision.example/v1', hasKey: false },
+    { id: 'starmind', name: 'StarMind 演示', model: 'GLM5.3-Flash', baseURL: 'https://modelgate.example/v1', hasKey: true, ready: true, authMode: 'apiKey' },
+    { id: 'demo-vision', name: '视觉模型示例', model: 'vision-demo', baseURL: 'https://vision.example/v1', hasKey: false, ready: true, authMode: 'none' },
   ],
-  activeSource: 'starmind', model: 'GLM5.3-Flash', hasKey: true, engineReady: true, terminal: null,
+  activeSource: 'starmind', model: 'GLM5.3-Flash', modelReady: true, engineReady: true, terminal: null,
 };
 
 const report = '# CPD 演示设计说明\n\n## 联调流程\n\n收到请求后校验参数，再向下位机发送状态查询。\n\n| 字段 | 默认值 |\n| --- | --- |\n| 超时 | 500 ms |\n| 重试次数 | 2 |\n\n![F001](./assets/F001.png)\n';

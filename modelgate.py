@@ -59,11 +59,13 @@ class ModelGateRelay:
                 except ValueError:
                     self.send_error(413)
                     return
-                request = Request(endpoint, data=self.rfile.read(size), headers={
-                    "Authorization": "Bearer " + settings["key"],
+                headers = {
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream, application/json",
-                })
+                }
+                if settings.get("authMode") != "none":
+                    headers["Authorization"] = "Bearer " + settings["key"]
+                request = Request(endpoint, data=self.rfile.read(size), headers=headers)
                 for attempt in range(RETRY_POLICY["maxRetries"] + 1):
                     if stop.is_set():
                         return

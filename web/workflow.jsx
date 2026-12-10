@@ -1027,7 +1027,7 @@ export function WorkflowPage({
   demo,
   profile,
   authenticated,
-  hasKey,
+  modelReady,
   protect,
   navigate,
   notify,
@@ -1114,7 +1114,7 @@ export function WorkflowPage({
     (item) => workflow?.stages[item.id]?.status === 'running',
   );
   const canRun =
-    eligible && hasKey && !busy &&
+    eligible && modelReady && !busy &&
     !['done', 'pending_images', 'question'].includes(jobState) &&
     !node?.triageImages?.length && (page !== 'develop' || !reviewPending);
   const save = (body, immediately) =>
@@ -1328,7 +1328,7 @@ export function WorkflowPage({
               <div className="flow-actions">
                 {workflow.source &&
                 workflow.stages.release.pipeline &&
-                hasKey &&
+                modelReady &&
                 workflow.stages[next.id].status !== 'question' ? (
                   <>
                     <label className="check-field">

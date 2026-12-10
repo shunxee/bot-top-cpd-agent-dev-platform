@@ -22,13 +22,14 @@ export function ModelForm({ source, onSave, close }) {
   const [name, setName] = useState(source?.name || '');
   const builtin = id === 'starmind';
   const [key, setKey] = useState('');
+  const [authMode, setAuthMode] = useState(source?.authMode || 'apiKey');
   const [baseURL, setBaseURL] = useState(source?.baseURL || '');
   const [model, setModel] = useState(source?.model || '');
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        onSave({ id, name, key, baseURL, model });
+        onSave({ id, name, key: authMode === 'apiKey' ? key : '', authMode, baseURL, model });
       }}
       className="form"
     >
@@ -38,8 +39,8 @@ export function ModelForm({ source, onSave, close }) {
           <strong>{source?.name || '新模型源'}</strong>
           <small>OpenAI-compatible · Chat Completions</small>
         </div>
-        <Status ready={source?.hasKey}>
-          {source?.hasKey ? '已配置' : '待配置'}
+        <Status ready={source?.ready}>
+          {source?.ready ? '已配置' : '待配置'}
         </Status>
       </div>
       <Field
@@ -78,17 +79,26 @@ export function ModelForm({ source, onSave, close }) {
           onChange={(event) => setModel(event.target.value)}
         />
       )}
-      <Field
-        label="API Key"
-        type="password"
-        autoComplete="off"
-        required={!source?.hasKey}
-        value={key}
-        placeholder={
-          source?.hasKey ? '留空以沿用已保存的密钥' : '输入公司内部 API Key'
-        }
-        onChange={(event) => setKey(event.target.value)}
-      />
+      <div className="field">
+        <span>认证方式</span>
+        <Dropdown label="认证方式" value={authMode} onValueChange={setAuthMode} items={[
+          { value: 'none', text: '无需认证' },
+          { value: 'apiKey', text: 'API Key' },
+        ]} />
+      </div>
+      {authMode === 'apiKey' ? (
+        <Field
+          label="API Key"
+          type="password"
+          autoComplete="off"
+          required={!source?.hasKey}
+          value={key}
+          placeholder={
+            source?.hasKey ? '留空以沿用已保存的密钥' : '输入公司内部 API Key'
+          }
+          onChange={(event) => setKey(event.target.value)}
+        />
+      ) : null}
       <div className="form-footer">
         <Button type="button" onClick={close}>
           取消

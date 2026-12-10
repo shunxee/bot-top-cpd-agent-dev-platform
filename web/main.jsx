@@ -41,7 +41,7 @@ const NAV = [
 const initialState = {
   profiles: [],
   terminal: null,
-  hasKey: false,
+  modelReady: false,
   model: 'GLM5.3-Flash',
   baseURL: MODEL_URL,
   engineReady: false,
@@ -360,7 +360,7 @@ function App() {
                   demo={demo}
                   profile={profile}
                   authenticated={authenticated}
-                  hasKey={state.hasKey && !demo}
+                  modelReady={state.modelReady && !demo}
                   protect={protectedAction}
                   navigate={navigate}
                   notify={notify}

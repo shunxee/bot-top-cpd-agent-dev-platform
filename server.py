@@ -68,11 +68,18 @@ def db():
 def model_sources(connection):
     settings = dict(connection.execute("SELECT name, value FROM config"))
     sources = [dict(id="starmind", name="StarMind", model=settings.get("model", MODELS[0]),
-                    baseURL=settings.get("baseURL", DEFAULT_URL), key=settings.get("key", ""))]
+                    baseURL=settings.get("baseURL", DEFAULT_URL), key=settings.get("key", ""),
+                    authMode=settings.get("authMode", "apiKey"))]
     sources.extend(dict(id=row["id"], **json.loads(row["body"]))
                    for row in connection.execute("SELECT id, body FROM model_sources ORDER BY rowid"))
+    for source in sources:
+        source.setdefault("authMode", "apiKey")
     active = next((source for source in sources if source["id"] == settings.get("activeSource")), sources[0])
     return sources, active
+
+
+def model_ready(source):
+    return source.get("authMode") == "none" or bool(source.get("key"))
 
 
 def config():
@@ -188,8 +195,8 @@ def opencode_env(settings, relay, configuration):
 
 def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None):
     settings = config()
-    if not settings.get("key"):
-        raise WorkflowError("请先配置 ModelGate API Key")
+    if not model_ready(settings):
+        raise WorkflowError("请先配置并启用模型源")
     if not OPENCODE.is_file() or not os.access(str(OPENCODE), os.X_OK):
         raise WorkflowError("缺少内置 OpenCode")
     relay = ModelGateRelay(settings)
@@ -349,8 +356,8 @@ def start_terminal(body):
     if ACTIVE and ACTIVE.process.poll() is None:
         raise RequestError("已有一个运行中的终端，请先结束当前会话", 409)
     settings = config()
-    if body.get("kind") == "agent" and not settings.get("key"):
-        raise RequestError("请先在模型设置中保存 API Key")
+    if body.get("kind") == "agent" and not model_ready(settings):
+        raise RequestError("请先配置并启用模型源")
     kind = body.get("kind")
     env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
     cwd = DATA
@@ -690,12 +697,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state" and method == "GET":
             with db() as connection:
                 sources, settings = model_sources(connection)
-            public = [{**{k: v for k, v in source.items() if k != "key"}, "hasKey": bool(source["key"])}
+            public = [{**{k: v for k, v in source.items() if k != "key"},
+                       "hasKey": bool(source.get("key")), "ready": model_ready(source)}
                       for source in sources]
             return self.reply(200, dict(profiles=profiles(), terminal=terminal_info(),
                                        model=settings["model"], baseURL=settings["baseURL"],
                                        sources=public, activeSource=settings["id"],
-                                       hasKey=bool(settings.get("key")), engineReady=OPENCODE.is_file()))
+                                       hasKey=bool(settings.get("key")), modelReady=model_ready(settings),
+                                       engineReady=OPENCODE.is_file()))
         if path == "/api/model/active" and method == "POST":
             identifier = self.json_body().get("id")
             with LOCK, db() as connection:
@@ -721,19 +730,26 @@ class Handler(BaseHTTPRequestHandler):
                 previous = next((source for source in sources if source["id"] == identifier), None)
                 if identifier != "new" and previous is None:
                     raise RequestError("模型源不存在", 404)
-                key = required(body, "key") if body.get("key") else (previous or {}).get("key")
-                if not key:
-                    raise RequestError("首次配置需要 API Key")
+                saved = previous or {}
+                auth_mode = body.get("authMode", saved.get("authMode", "apiKey"))
+                if auth_mode not in ("none", "apiKey"):
+                    raise RequestError("请选择有效的认证方式")
+                key = saved.get("key", "")
+                if auth_mode == "apiKey":
+                    if body.get("key") or not key:
+                        key = required(body, "key")
                 if identifier == "starmind":
                     if model not in MODELS:
                         raise RequestError("模型不在 StarMind 的可选列表中")
                     connection.executemany("INSERT OR REPLACE INTO config VALUES (?, ?)",
-                                           (("baseURL", base_url), ("model", model), ("key", key)))
+                                           (("baseURL", base_url), ("model", model), ("key", key),
+                                            ("authMode", auth_mode)))
                 else:
                     if identifier == "new":
                         identifier = "source-" + secrets.token_hex(6)
                     name = required(body, "name", 80)
-                    source = json.dumps(dict(name=name, model=model, baseURL=base_url, key=key), ensure_ascii=False)
+                    source = json.dumps(dict(name=name, model=model, baseURL=base_url, key=key,
+                                             authMode=auth_mode), ensure_ascii=False)
                     if previous:
                         connection.execute("UPDATE model_sources SET body=? WHERE id=?", (source, identifier))
                     else:
