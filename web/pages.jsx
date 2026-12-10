@@ -12,7 +12,7 @@ import {
   Terminal as TerminalIcon,
   Upload,
 } from 'lucide-react';
-import { api } from './api';
+import { api, assetUrl } from './api';
 import { Button, DeleteButton, Heading, IconTile, Status } from './ui';
 
 export function ProfilesPage({
@@ -26,6 +26,7 @@ export function ProfilesPage({
   return (
     <>
       <Heading
+        level={2}
         title="环境配置"
         text="为每套环境管理上位机、下位机和本地项目路径。"
       >
@@ -206,7 +207,7 @@ export function DocsPage({ authenticated, protectedAction, notify }) {
               </div>
               <a
                 className="button secondary"
-                href={'/api/docs/' + encodeURIComponent(file.name)}
+                href={assetUrl('docs/' + encodeURIComponent(file.name))}
                 download
               >
                 <ArrowDownToLine size={15} />
@@ -238,6 +239,7 @@ export function ModelPage({ state, openModel, activateModel }) {
   return (
     <>
       <Heading
+        level={2}
         title="模型设置"
         text="保存多个 OpenAI 兼容模型源，选择后供下一次 Agent 运行使用。"
       >

@@ -209,7 +209,9 @@ def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None):
         configuration["permission"] = {"*": "deny"}
         configuration["skills"] = {"paths": []}
     env = opencode_env(settings, relay, configuration)
-    args = [str(OPENCODE), "run", "--format", "json", "--thinking"]
+    project_dir = str(Path(cwd).resolve())
+    env["PWD"] = project_dir
+    args = [str(OPENCODE), "run", "--dir", project_dir, "--format", "json", "--thinking"]
     if image is not None:
         args.extend(["--file"] + ([str(path) for path in image] if isinstance(image, tuple) else [str(image)]))
     return args + ["--", prompt], env, relay.close
@@ -256,7 +258,8 @@ class Terminal:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             self.process = subprocess.Popen(
                 [sys.executable, str(ROOT / "server.py"), "--pty-child"] + args,
-                cwd=str(cwd), env=env, stdin=slave, stdout=slave, stderr=slave,
+                cwd=str(cwd), env=dict(env, PWD=str(Path(cwd).resolve())),
+                stdin=slave, stdout=slave, stderr=slave,
                 start_new_session=True)
         except Exception:
             os.close(master)
@@ -858,6 +861,12 @@ def main():
     args = parser.parse_args()
     if bool(args.cert) != bool(args.tls_key):
         parser.error("--cert and --tls-key must be supplied together")
+    # Preserve launcher-relative TLS paths before detaching from its working directory.
+    if args.cert:
+        args.cert = str(Path(args.cert).resolve())
+        args.tls_key = str(Path(args.tls_key).resolve())
+    os.chdir(ROOT)
+    os.environ["PWD"] = str(ROOT)
     os.umask(0o077)
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     DOCS.mkdir(mode=0o700, parents=True, exist_ok=True)

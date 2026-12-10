@@ -61,11 +61,12 @@ export function Status({ ready, children }) {
     </span>
   );
 }
-export function Heading({ title, text, children }) {
+export function Heading({ title, text, children, level = 1 }) {
+  const Title = level === 2 ? 'h2' : 'h1';
   return (
     <div className="page-heading">
       <div>
-        <h1>{title}</h1>
+        <Title>{title}</Title>
         <p>{text}</p>
       </div>
       {children}

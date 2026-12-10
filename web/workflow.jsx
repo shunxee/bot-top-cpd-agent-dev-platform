@@ -34,7 +34,7 @@ import {
   Upload,
   Workflow as WorkflowIcon,
 } from 'lucide-react';
-import { api } from './api';
+import { api, assetUrl } from './api';
 import { SkillCards } from './dashboard';
 import {
   Button,
@@ -329,7 +329,7 @@ const ActivityConsole = memo(function ActivityConsole({ url, running, version, s
         </div>
         <div className="activity-controls">
           {current?.files.map((name) => (
-            <a key={name} className="activity-download" href={'/api/' + url + '/' + name} download>
+            <a key={name} className="activity-download" href={assetUrl(url + '/' + name)} download>
               <ArrowDownToLine size={14} aria-hidden="true" />
               {name === 'agent.log' ? '下载日志' : '下载流水线日志'}
             </a>
@@ -406,7 +406,7 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
           {images.length ? (
             <div className="artifact-thumbnails">
               {images.map(([group, name]) => {
-                const download = '/api/' + url(group, name);
+                const download = assetUrl(url(group, name));
                 return (
                   <article className="diagram-card" key={group + '/' + name}>
                     <button type="button" className="diagram-thumbnail" aria-label={'放大 ' + name}
@@ -437,7 +437,7 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
                 ) : null}
                 <a
                   className="button secondary"
-                  href={'/api/' + url(group, name)}
+                  href={assetUrl(url(group, name))}
                   download
                 >
                   <ArrowDownToLine size={15} />
@@ -453,7 +453,7 @@ function Artifacts({ base, stage, files, source, intermediateTools }) {
         <Modal wide title={selected[1]} close={() => setSelected(null)}>
           <TextPreview url={url(...selected)} />
           <div className="form-footer">
-            <a className="button secondary" href={'/api/' + url(...selected)} download>
+            <a className="button secondary" href={assetUrl(url(...selected))} download>
               <ArrowDownToLine size={15} /> 下载文件
             </a>
           </div>
@@ -529,16 +529,7 @@ function Clarification({ questions, onSubmit, busy }) {
 }
 
 function NodeSettings({ node, stage, skills, busy, save, formId }) {
-  if (node.status === 'done' || node.status === 'pending_images')
-    return (
-      <section className="flow-section node-settings-summary">
-        <div className="node-settings-heading">
-          <h2>{stage === 'word' ? '转换设置' : '节点配置'}</h2>
-          <Status status={node.status} />
-        </div>
-        {stage === 'word' ? <p>{node.status === 'pending_images' ? '转换稿已生成，请到产物与比对补图。' : 'Markdown 已生成，可进入产物比对。'}</p> : null}
-      </section>
-    );
+  const locked = node.status === 'done' || node.status === 'pending_images';
   return (
     <form
       id={formId}
@@ -569,6 +560,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
           <Dropdown
             name="skill"
             label="执行技能"
+            disabled={busy || locked}
             defaultValue={
               skills.find((skill) => skill.name === node.skill)?.name ||
               skills[0]?.name
@@ -586,6 +578,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
         {stage === 'release' ? '流水线执行计划' : '补充说明（可选）'}
         <textarea
           name="prompt"
+          disabled={busy || locked}
           rows={stage === 'release' ? 4 : 2}
           maxLength={24000}
           required={stage === 'release'}
@@ -598,6 +591,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
           <textarea
             className="mono-input"
             name="pipeline"
+            disabled={busy || locked}
             rows={9}
             required
             defaultValue={
@@ -614,7 +608,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
         </label>
       ) : null}
       <div className="flow-actions">
-        <Button disabled={busy} type="submit" value="save">
+        <Button disabled={busy || locked} type="submit" value="save">
           保存配置
         </Button>
       </div>
@@ -641,7 +635,7 @@ function WordPipeline({
   const converted = status === 'done' || pendingImages;
   const files = node.files || [];
   const inspecting = !converted && (!node.wd2md_phase || node.wd2md_phase === 'prepare');
-  const waitingForTriage = Boolean(triage);
+  const waitingForTriage = Boolean(node.triageImages?.length);
   const classifying = Boolean(node.triagePending) || waitingForTriage;
   const inspectionTone = inspecting ? status : 'done';
   const triageTone = classifying ? status : inspecting ? 'pending' : 'done';
@@ -677,9 +671,9 @@ function WordPipeline({
       detail: (
         <section className="flow-section">
           <h3>提取文档内容</h3>
-          <p>拆解 Word 正文和图片，检查可能遗漏的图形，并提取术语。</p>
+          <p>提取 Word 正文和图片，检查可能遗漏的矢量图、原生形状和嵌入对象。</p>
           {files.includes('stage1-report.md') ? (
-            <a className="button secondary" download href={'/api/' + base + '/files/word/stage1-report.md'}>
+            <a className="button secondary" download href={assetUrl(base + '/files/word/stage1-report.md')}>
               下载体检报告
             </a>
           ) : null}
@@ -710,9 +704,9 @@ function WordPipeline({
       detail: (
         <section className="flow-section">
           <h3>生成 Markdown 和图形产物</h3>
-          <p>Agent 按分类转写流程图、时序图和界面规约，并生成 Markdown 和验收报告。</p>
+          <p>按分类转写流程图、时序图和界面规约。复杂图会分片识别节点和连线，平台校验后再组装 Markdown。</p>
           {files.includes('review_report.md') ? (
-            <a className="button secondary" download href={'/api/' + base + '/files/word/review_report.md'}>
+            <a className="button secondary" download href={assetUrl(base + '/files/word/review_report.md')}>
               下载验收报告
             </a>
           ) : null}
@@ -814,20 +808,20 @@ const TRIAGE_ROUTES = [
   { value: 'skip', text: '装饰图 / 跳过' },
 ];
 
-function ImageTriage({ images, base, runId, busy, submit }) {
+function ImageTriage({ images, base, runId, busy, readOnly, submit }) {
   const [choices, setChoices] = useState({});
   const [uncertainOnly, setUncertainOnly] = useState(false);
   const [preview, setPreview] = useState(null);
   const [index, setIndex] = useState(0);
   const imageUrl = (id) =>
-    '/api/' + base + '/word/triage-image/' + id + '?run=' + runId;
+    assetUrl(base + '/word/triage-image/' + id + '?run=' + runId);
   const visible = uncertainOnly ? images.filter((image) => image.suggested === 'auto') : images;
   const position = Math.min(index, visible.length - 1);
   const current = visible[position];
   return (
     <section className="image-triage">
       <h3>确认图片分流</h3>
-      <p>可逐张调整建议分类，也可以把拿不准的图交给 Agent。</p>
+      <p>{readOnly ? '查看本次转换使用的图片分类。' : '可逐张调整建议分类，也可以把拿不准的图交给 Agent。'}</p>
       {current ? (
         <div className="triage-viewer">
           <Pager itemLabel="图片" index={position} count={visible.length} onChange={setIndex} />
@@ -844,13 +838,13 @@ function ImageTriage({ images, base, runId, busy, submit }) {
               {current.status === 'need_convert' ? <small>源图片需要转换，请在验收时核对。</small> : null}
             </div>
             <Dropdown label={current.id + ' 的分类'} items={TRIAGE_ROUTES}
-              value={choices[current.id] ?? current.suggested} disabled={busy}
+              value={current.route || choices[current.id] || current.suggested} disabled={busy || readOnly}
               onValueChange={(route) => setChoices((previous) => ({ ...previous, [current.id]: route }))} />
           </article>
         </div>
       ) : <p>当前没有待判断图片。</p>}
       <div className="triage-actions">
-        <a className="button secondary" download href={'/api/' + base + '/files/word/stage1-report.md'}>
+        <a className="button secondary" download href={assetUrl(base + '/files/word/stage1-report.md')}>
           下载体检报告
         </a>
         <Button aria-pressed={uncertainOnly} onClick={() => {
@@ -859,10 +853,10 @@ function ImageTriage({ images, base, runId, busy, submit }) {
         }}>
           {uncertainOnly ? '取消待判断筛选' : '只看待判断图片'}
         </Button>
-        <Button disabled={busy} onClick={() => submit(Object.fromEntries(images.map(({ id }) => [id, 'auto'])))}>
+        <Button disabled={busy || readOnly} onClick={() => submit(Object.fromEntries(images.map(({ id }) => [id, 'auto'])))}>
           全部交给 Agent
         </Button>
-        <Button kind="primary" disabled={busy} onClick={() => submit(Object.fromEntries(
+        <Button kind="primary" disabled={busy || readOnly} onClick={() => submit(Object.fromEntries(
           images.map(({ id, suggested }) => [id, choices[id] ?? suggested]),
         ))}>
           确认并继续
@@ -943,6 +937,9 @@ function ExecutionCard({
           </Button>
         ) : null}
       </div>
+      {running && node.wordProgress ? (
+        <p role="status">{node.wordProgress.phase}{node.wordProgress.detail ? ' · ' + node.wordProgress.detail : ''}</p>
+      ) : null}
       {node.status === 'pending_images' ? (
         <p role="status">还有 {node.pendingFigureIds?.length || 0} 张图待补，请在「产物与比对」重试并合并。</p>
       ) : null}
@@ -964,9 +961,7 @@ function ExecutionCard({
                 {attempt.ended ? (
                   <a
                     className="button secondary"
-                    href={
-                      '/api/' + base + '/files/' + stage + '/' + attempt.log
-                    }
+                    href={assetUrl(base + '/files/' + stage + '/' + attempt.log)}
                     download
                   >
                     下载执行日志
@@ -1018,6 +1013,7 @@ function formatBytes(bytes) {
 
 export function WorkflowPage({
   page,
+  demo,
   profile,
   authenticated,
   hasKey,
@@ -1165,19 +1161,14 @@ export function WorkflowPage({
   const upload =
     node && page === 'word' ? (
       <section className="flow-section source-upload">
-        {readyForReview ? (
-          <p>源文档已锁定，原文可在产物与比对中下载。</p>
-        ) : (
-          <label className="upload-tile">
-            <Upload size={22} />
-            <strong>
-              {workflow.source ? '替换 Word 文档' : '上传 Word 文档'}
-            </strong>
+        <label className="upload-tile">
+          <Upload size={22} />
+          <strong>{workflow.source ? '替换 Word 文档' : '上传 Word 文档'}</strong>
             <small>.docx · 不超过 20 MiB</small>
             <input
               type="file"
               accept=".docx"
-              disabled={busy}
+              disabled={busy || readyForReview || demo}
               onChange={(event) => {
                 const file = event.target.files[0];
                 event.target.value = '';
@@ -1194,7 +1185,6 @@ export function WorkflowPage({
               }}
             />
           </label>
-        )}
         {workflow.source ? (
           <span>
             <Check size={15} />
@@ -1206,7 +1196,7 @@ export function WorkflowPage({
   const stageIndex = STAGES.indexOf(stage);
   const previousStage = STAGES[stageIndex - 1];
   const followingStage = STAGES[stageIndex + 1];
-  const canRestart = Boolean(workflow?.runId && node && (
+  const canRestart = Boolean(!demo && workflow?.runId && node && (
     node.status !== 'pending' || node.attempts?.length
   ));
   const header = stage ? (
@@ -1380,9 +1370,9 @@ export function WorkflowPage({
                     status={jobState}
                     node={node}
                     base={base}
-                    triage={node.triageImages?.length ? (
-                      <ImageTriage key={workflow.runId} images={node.triageImages} base={base}
-                        runId={workflow.runId} busy={busy} submit={(triage) => action(() => {
+                    triage={(node.triageImages || node.triageHistory)?.length ? (
+                      <ImageTriage key={workflow.runId} images={node.triageImages || node.triageHistory} base={base}
+                        runId={workflow.runId} busy={busy} readOnly={!node.triageImages?.length} submit={(triage) => action(() => {
                           setLiveTokens(null);
                           return post('word/run', { triage });
                         })} />
@@ -1447,6 +1437,7 @@ export function WorkflowPage({
                       digest={workflow.runId}
                       pdfReady={node.pdfReady}
                       pendingFigureIds={node.pendingFigureIds || []}
+                      figureFailures={node.figureFailures}
                       revision={workflow.wordRevision}
                       issues={workflow.revisionIssues || []}
                       umlFiles={(node.files || []).filter((name) => /^F[0-9]+\.puml$/.test(name))}

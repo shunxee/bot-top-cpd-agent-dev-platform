@@ -20,22 +20,22 @@ import {
   X,
 } from 'lucide-react';
 import { Dropdown } from './Dropdown';
-import { api } from './api';
+import { api, setDemoMode } from './api';
+import { demoState } from './demo';
 import { ModelForm, ProfileForm } from './configuration';
 import { TerminalPanel } from './dashboard';
 import { Home, WorkflowPage, SkillUpload, STAGES } from './workflow';
 import { DocsPage, ModelPage, ProfilesPage } from './pages';
-import { Button, Field, Heading, IconTile, Modal } from './ui';
+import { Button, Field, Heading, IconTile, Modal, Switch, Tabs, Tab } from './ui';
 import './styles.css';
 
 const MODEL_URL = 'http://models.sicarrier.com/v1';
 const NAV = [
   ['home', '主页', HomeIcon],
   ['workspace', '开发工作台', LayoutDashboard],
-  ['profiles', '环境配置', Network],
   ['docs', '项目文档', Folder],
   ['skills', '技能库', Layers3],
-  ['model', '模型设置', Settings2],
+  ['settings', '设置', Settings2],
 ];
 
 const initialState = {
@@ -53,58 +53,69 @@ const availablePages = [
 ];
 function pageFromHash() {
   const candidate = window.location.hash.slice(1);
+  if (candidate === 'profiles' || candidate === 'model') return 'settings';
   return availablePages.includes(candidate) ? candidate : 'home';
 }
 
 function WorkspaceNavigation({ active, current, navigate }) {
-  const [menu, setMenu] = useState(null);
-  const closeTimer = useRef(null);
-  const clearClose = () => clearTimeout(closeTimer.current);
-  useEffect(() => () => clearTimeout(closeTimer.current), []);
-  const leave = (event) => {
-    if (event.pointerType !== 'mouse' || menu !== 'hover') return;
-    clearClose();
-    closeTimer.current = setTimeout(() => setMenu(null), 140);
-  };
+  const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  const go = (page) => { setOpen(false); navigate(page); };
   return (
     <div className="workspace-navigation" data-active={active}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== 'mouse') return;
-        clearClose();
-        setMenu((previous) => previous || 'hover');
-      }}
-      onPointerLeave={leave}>
+      onPointerEnter={(event) => { if (event.pointerType === 'mouse') setOpen(true); }}
+      onPointerLeave={(event) => { if (event.pointerType === 'mouse') setOpen(false); }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return;
+        setOpen(false);
+        trigger.current?.focus();
+      }}>
       <div className="workspace-nav-control">
         <button className={active ? 'nav-item active' : 'nav-item'}
-          aria-current={current === 'workspace' ? 'page' : undefined}
-          onClick={() => { setMenu(null); navigate('workspace'); }}>
+          aria-current={current === 'workspace' ? 'page' : undefined} onClick={() => go('workspace')}>
           <LayoutDashboard size={16} /> 开发工作台
         </button>
-        <Dropdown label="工作台节点" arrowOnly align="start"
-          triggerClassName="workspace-menu-trigger" open={Boolean(menu)}
-          onOpenChange={(open) => { clearClose(); setMenu(open ? 'trigger' : null); }}
-          keepFocusOnOpen={menu === 'hover'} onMenuPointerEnter={clearClose} onMenuPointerLeave={leave}
-          items={STAGES.map(({ id, name, icon }) => ({ value: id, text: name, icon, current: id === current }))}
-          onAction={navigate} />
+        <button ref={trigger} type="button" className="workspace-menu-trigger"
+          aria-label="工作台节点" aria-expanded={open} aria-controls="workspace-stages"
+          onClick={() => setOpen(!open)}><ChevronDown size={14} /></button>
+      </div>
+      <div className="workspace-menu" id="workspace-stages" hidden={!open}>
+        {STAGES.map(({ id, name, icon: Icon }) => (
+          <button key={id} type="button" className="select-item"
+            aria-current={current === id ? 'page' : undefined} onClick={() => go(id)}>
+            <Icon size={16} /> {name}
+          </button>
+        ))}
       </div>
     </div>
   );
 }
 
 function App() {
-  const [state, setState] = useState(initialState);
-  const [authenticated, setAuthenticated] = useState(false);
+  const [actualState, setState] = useState(initialState);
+  const [actualAuthenticated, setAuthenticated] = useState(false);
+  const [demo, setDemo] = useState(false);
+  const [settingsTab, setSettingsTab] = useState(() => location.hash === '#model' ? 'model' : 'profiles');
+  const state = demo ? demoState : actualState;
+  const authenticated = demo || actualAuthenticated;
   const [page, setPage] = useState(pageFromHash);
   const [visited, setVisited] = useState(() => [page]);
   const activePages = visited.includes(page) ? visited : [...visited, page];
   if (activePages !== visited) setVisited(activePages);
   const syncPage = useEffectEvent(() => setPage(pageFromHash()));
   useEffect(() => {
-    const onHash = () => syncPage();
+    const onHash = () => {
+      if (location.hash === '#model' || location.hash === '#profiles') setSettingsTab(location.hash.slice(1));
+      syncPage();
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  const [selected, setSelected] = useState(null);
+  const [realSelected, selectReal] = useState(null);
+  const [demoSelected, selectDemo] = useState(null);
+  const selected = demo ? demoSelected : realSelected;
+  const setSelected = demo ? selectDemo : selectReal;
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -139,6 +150,10 @@ function App() {
     open({ type: 'login' });
   };
   const navigate = (next) => {
+    if (next === 'profiles' || next === 'model') {
+      setSettingsTab(next);
+      next = 'settings';
+    }
     window.location.hash = next;
     setPage(next);
     setMobileOpen(false);
@@ -342,43 +357,59 @@ function App() {
                 <WorkflowPage
                   key={profile?.id || 'no-profile'}
                   page={id}
+                  demo={demo}
                   profile={profile}
                   authenticated={authenticated}
-                  hasKey={state.hasKey}
+                  hasKey={state.hasKey && !demo}
                   protect={protectedAction}
                   navigate={navigate}
                   notify={notify}
                 />
               </Activity>
             ))}
-          {activePages.includes('profiles') ? (
-            <Activity mode={page === 'profiles' ? 'visible' : 'hidden'}>
-              <ProfilesPage
-                profiles={state.profiles}
-                profile={profile}
-                editProfile={openProfile}
-                deleteProfile={async (item) => {
-                  await api('profiles/' + item.id, { method: 'DELETE' });
-                  setState((previous) => ({
-                    ...previous,
-                    profiles: previous.profiles.filter(
-                      (value) => value.id !== item.id,
-                    ),
-                  }));
-                  if (selected === item.id) setSelected(null);
-                  notify('环境配置已删除');
-                }}
-                connect={launchSsh}
-                openWorkspace={(id) => {
-                  setSelected(id);
-                  navigate('workspace');
-                }}
-              />
+          {activePages.includes('settings') ? (
+            <Activity mode={page === 'settings' ? 'visible' : 'hidden'}>
+              <Heading title="设置" text="管理联调环境和模型源。">
+                <Switch checked={demo} onCheckedChange={(enabled) => {
+                  setDemoMode(enabled);
+                  setDemo(enabled);
+                  setDialog(null);
+                }}>演示模式</Switch>
+              </Heading>
+              {demo ? <p className="demo-notice" role="status">演示模式已开启。当前显示本地示例，实际配置和服务操作已隔离。</p> : null}
+              <Tabs items={[['profiles', '环境配置'], ['model', '模型设置']]} value={settingsTab} onValueChange={setSettingsTab}>
+                <Tab value="profiles" active={settingsTab === 'profiles'}>
+                  <ProfilesPage
+                    profiles={state.profiles}
+                    profile={profile}
+                    editProfile={openProfile}
+                    deleteProfile={async (item) => {
+                      await api('profiles/' + item.id, { method: 'DELETE' });
+                      setState((previous) => ({
+                        ...previous,
+                        profiles: previous.profiles.filter(
+                          (value) => value.id !== item.id,
+                        ),
+                      }));
+                      if (selected === item.id) setSelected(null);
+                      notify('环境配置已删除');
+                    }}
+                    connect={launchSsh}
+                    openWorkspace={(id) => {
+                      setSelected(id);
+                      navigate('workspace');
+                    }}
+                  />
+                </Tab>
+                <Tab value="model" active={settingsTab === 'model'}>
+                  <ModelPage state={state} openModel={openModel} activateModel={activateModel} />
+                </Tab>
+              </Tabs>
             </Activity>
           ) : null}
           {activePages.includes('docs') ? (
             <Activity mode={page === 'docs' ? 'visible' : 'hidden'}>
-              <DocsPage
+              <DocsPage key={String(demo)}
                 authenticated={authenticated}
                 protectedAction={protectedAction}
                 notify={notify}
@@ -392,7 +423,7 @@ function App() {
                   title="技能库"
                   text="OpenCode 从 skills 目录加载开发工作流。"
                 />
-                <SkillUpload
+                <SkillUpload key={String(demo)}
                   openSkill={(skill) => open({ type: 'skill', skill })}
                   authenticated={authenticated}
                   protect={protectedAction}
@@ -401,20 +432,12 @@ function App() {
               </>
             </Activity>
           ) : null}
-          {activePages.includes('model') ? (
-            <Activity mode={page === 'model' ? 'visible' : 'hidden'}>
-              <ModelPage
-                state={state}
-                openModel={openModel}
-                activateModel={activateModel}
-              />
-            </Activity>
-          ) : null}
         </main>
         <footer className="main-footer">
           © 装备业务一部/软件工程部/BOT&amp;TOP软件开发部 版权所有
         </footer>
       </div>
+      {demo && page !== 'settings' ? <span className="demo-indicator">演示模式</span> : null}
       {notice && (
         <div className="toast" role="status">
           {notice}

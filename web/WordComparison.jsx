@@ -3,7 +3,7 @@ import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { api } from './api';
+import { api, assetUrl } from './api';
 import { Button, Modal, Switch } from './ui';
 
 GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -239,6 +239,7 @@ export default function WordComparison({
   digest,
   pdfReady,
   pendingFigureIds,
+  figureFailures,
   revision,
   issues,
   umlFiles,
@@ -300,6 +301,7 @@ export default function WordComparison({
                   <span role="status">{revisionProgress.phase} {revisionProgress.detail}</span>
                 ) : null}
                 {retry?.status === 'error' ? <span role="status">停止于：{retry.retryPhase || '启动任务'}</span> : null}
+                {!retry && figureFailures?.[imageId] ? <span>{figureFailures[imageId]}</span> : null}
                 {ready ? <button type="button" className="revision-link" onClick={() => document.getElementById('revision-list-title')?.scrollIntoView({ block: 'nearest' })}>查看文档修订</button> : null}
               </div>
             ) : null}
@@ -309,9 +311,9 @@ export default function WordComparison({
       img: ({ alt }) => <span>{alt || '图片见节点产物'}</span>,
       a: ({ children }) => <span>{children}</span>,
     };
-  }, [confirmed, content, issues, busy, revising, revisionProgress, onRevision]);
+  }, [confirmed, content, issues, busy, revising, revisionProgress, onRevision, figureFailures]);
   const unresolved = issues.some(({ status }) => status !== 'accepted' && status !== 'rejected');
-  const pdfUrl = '/api/' + base + '/files/input/source.pdf?preview=1';
+  const pdfUrl = assetUrl(base + '/files/input/source.pdf?preview=1');
   useEffect(() => {
     setPdf(null);
     setPdfError('');
@@ -390,7 +392,7 @@ export default function WordComparison({
             <div className="review-pane-title">
               <strong>Word 原文 · PDF</strong>
               {pdfReady ? <a className="button secondary"
-                href={'/api/' + base + '/files/input/source.pdf'} download>下载 PDF</a> : null}
+                href={assetUrl(base + '/files/input/source.pdf')} download>下载 PDF</a> : null}
             </div>
             <div
               ref={left}

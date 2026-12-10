@@ -49,7 +49,7 @@ if [[ -f "$pid_file" ]]; then
     fi
 fi
 if [[ "$source_dir" != "$target_dir" ]]; then
-    cp -R -- "$source_dir/server.py" "$source_dir/modelgate.py" "$source_dir/workflow.py" "$source_dir/workflow_runtime.py" "$source_dir/dist" \
+    cp -R -- "$source_dir/install.sh" "$source_dir/server.py" "$source_dir/modelgate.py" "$source_dir/workflow.py" "$source_dir/workflow_runtime.py" "$source_dir/dist" \
         "$source_dir/vendor" "$source_dir/skills" "$source_dir/README.md" "$target_dir/"
     if [[ -f "$source_dir/INSTALLATION.md" ]]; then
         cp -- "$source_dir/INSTALLATION.md" "$target_dir/"
@@ -76,6 +76,7 @@ if [[ -n "${CPD_TLS_CERT:-}" ]]; then
     args+=(--cert "$CPD_TLS_CERT" --tls-key "$CPD_TLS_KEY")
     protocol=https
 fi
+cd -P -- "$target_dir"
 CPD_DATA_DIR="$target_dir/data" CPD_DOCS_DIR="$target_dir/docs" \
     nohup "$python_bin" "$target_dir/server.py" "${args[@]}" </dev/null >>"$target_dir/data/server.log" 2>&1 &
 pid=$!
