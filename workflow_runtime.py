@@ -26,6 +26,32 @@ from workflow import (STAGES, DEFAULT_SKILLS, IMAGE_TYPES, WD2MD, WorkflowError,
 IMAGE_ROUTES = ("fast", "seq", "dense", "ui", "skip")
 
 
+class RevisionReplyError(WorkflowError):
+    """The model ran but did not provide a usable revision response."""
+
+
+def revision_reply(response):
+    response = response.strip()
+    if not response:
+        raise RevisionReplyError("模型未返回最终答复")
+    decoder = json.JSONDecoder()
+    candidates = []
+    cursor = 0
+    while (start := response.find("{", cursor)) != -1:
+        cursor = start + 1
+        try:
+            value, end = decoder.raw_decode(response, start)
+        except json.JSONDecodeError:
+            continue
+        cursor = end
+        if any(isinstance(value.get(key), str) and value[key].strip()
+               for key in ("replacement", "question")):
+            candidates.append(value)
+    if len(candidates) == 1:
+        return candidates[0]
+    raise RevisionReplyError("模型未返回唯一且有效的修订 JSON")
+
+
 def wd2md_question(message, option):
     return [{"question": message, "options": [option]}]
 
@@ -670,21 +696,19 @@ class Workflow:
                 events.seek(start)
                 parts = []
                 for line in events:
-                    if not line.startswith(b"{"):
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
                         continue
-                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
                     if event.get("type") == "error":
                         raise WorkflowError("模型执行失败，请查看 Agent 日志")
                     if event.get("type") == "text":
                         parts.append(event.get("part", {}).get("text", ""))
         finally:
             close()
-        response = "".join(parts).strip()
-        response = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", response)
-        result = json.loads(response)
-        if not isinstance(result, dict):
-            raise WorkflowError("Agent 未返回有效的修订结果")
-        return result
+        return revision_reply("".join(parts))
 
     @staticmethod
     def sequence_strips(source, work):
@@ -727,29 +751,54 @@ class Workflow:
         if not strips:
             return None
         notes = []
-        header = ""
+        header = "待从图头识别。"
         output = folder / "word" / "agent.log"
-        for index, (file, top, bottom, core_start, core_end) in enumerate(strips, 1):
+
+        def ask(phase, detail, prompt, images):
             if progress:
-                progress("识别时序消息与条件", "{}/{}".format(index, len(strips)))
+                progress(phase, detail)
+            try:
+                return self.revision_model(folder, profile, work, prompt, images)
+            except RevisionReplyError as error:
+                if progress:
+                    progress(phase, (detail + " · 重试回复格式").strip(" ·"))
+                with output.open("ab") as log:
+                    log.write(("\n[WD2MD] {} {} · {}，重试当前步骤\n".format(phase, detail, error)).encode())
+                self.check_cancel()
+                return self.revision_model(
+                    folder, profile, work,
+                    prompt + '\n上次最终回复缺少有效 JSON。直接以 { 开头、以 } 结尾，'
+                    '输出一个对象。不要输出解释或代码围栏。',
+                    images,
+                )
+
+        for index, (file, top, bottom, core_start, core_end) in enumerate(strips, 1):
+            detail = "{}/{}".format(index, len(strips))
             with output.open("ab") as log:
                 log.write(("\n[WD2MD] 时序长图分段 {}/{} · 原图 Y={}–{}\n".format(
                     index, len(strips), top, bottom - 1)).encode())
             prompt = (
-                "识别原图的一个全宽切片，保留原始像素。只输出 JSON 的 replacement 字段，内容为逐行事实记录，"
-                "包括参与者、箭头两端及方向、原样消息、alt/else/loop等开闭边界与条件，按从上到下排序。"
-                "附件像素 Y={} 到 {} 是当前主读区间（左闭右开）。上下重叠区域只用于判断跨段边界，不重复记录事件。"
-                "跨段条件或分支只在它真实出现的片段记录，不补写开头或结尾。看不清处写 [TBD: 区域与原因]，不要猜测。"
-                "第一段记录图头参与者、顺序和横向位置；后续段按原图横向位置和以下图头记录区分生命线。"
+                "识别附件中的全宽切片。只输出一个 JSON 对象，replacement 是逐行事实记录，"
+                "包括箭头两端及方向、原样消息、alt/else/loop 的开闭和条件，按从上到下排序。"
+                "附件像素 Y={} 到 {} 是当前主读区间（左闭右开）。用箭头所在行判断归属，"
+                "主读区内的事件全部记录，即使同名事件可能在其他段出现。主读区外只用于辨认跨段关系。"
+                "跨段条件仅记录可见的开头或结尾。看不清处写 [TBD: 区域与原因]，不要猜测。"
+                "第一段在 JSON 的 header 字符串中单独记录参与者、顺序和横向位置。"
+                "后续段只用 header 识别生命线；若图头不清楚，使用生命线横向坐标作为临时标识，继续记录能辨认的事件。"
                 "\n当前片段 {}/{}，对应原图 Y={}–{}。图头记录：{}"
             ).format(core_start, core_end, index, len(strips), top, bottom - 1, header)
-            result = self.revision_model(folder, profile, work, prompt, (file,))
+            try:
+                result = ask("识别时序消息与条件", detail, prompt, (file,))
+            except RevisionReplyError as error:
+                raise WorkflowError("时序图第 {} 段（原图 Y={}–{}）：{}，已重试一次".format(
+                    detail, top + core_start, top + core_end - 1, error)) from error
             fact = result.get("replacement")
             if not isinstance(fact, str) or not fact.strip():
                 fact = "[TBD: 原图 Y={}–{}，该段未能识别]".format(top + core_start, top + core_end - 1)
             fact = fact.strip()[:12000]
             if index == 1:
-                header = fact
+                detected = result.get("header")
+                header = detected.strip()[:4000] if isinstance(detected, str) and detected.strip() else "未识别出图头，请按横向坐标记录。"
             notes.append(fact)
         prompt = (
             "使用 WD2MD 时序图规则，把以下按原图顺序排列的片段事实合并成一张 PlantUML。"
@@ -759,11 +808,12 @@ class Workflow:
             "忽略原规则中的文件写入模板，本次只返回 JSON：replacement 为完整 PlantUML 源码，"
             "uncertain 为需要复核的文字说明。仅当当前修订确实缺少关键信息时返回 question，并注明需要哪段或哪个条件。"
             "\n规则：\n" + sequence_rules + "\n按从上到下的分段记录：\n"
-            + json.dumps(notes, ensure_ascii=False) + "\n任务上下文：\n" + context
+            + json.dumps(notes, ensure_ascii=False) + "\n图头记录：" + header + "\n任务上下文：\n" + context
         )
-        if progress:
-            progress("组装时序图")
-        return self.revision_model(folder, profile, work, prompt, evidence)
+        try:
+            return ask("组装时序图", "", prompt, evidence)
+        except RevisionReplyError as error:
+            raise WorkflowError("组装时序图：{}，已重试一次".format(error)) from error
 
     def routed_revision(self, folder, state, profile, item, work, attachments, context):
         route = self.image_revision_route(folder, state, item)
@@ -788,8 +838,15 @@ class Workflow:
             source = next((path for path in attachments if path.stem == "source"), None)
             if source:
                 evidence = tuple(path for path in attachments if path != source)
+                def progress(phase, detail=""):
+                    with self.lock:
+                        state["revisionProgress"].update(phase=phase, detail=detail)
+                        item["retryPhase"] = (phase + " " + detail).strip()
+                        self.store(folder, state)
+
                 result = self.read_long_sequence(folder, profile, work, source, context,
-                                                 (skill / templates["seq"]).read_text(encoding="utf-8"), evidence)
+                                                 (skill / templates["seq"]).read_text(encoding="utf-8"),
+                                                 evidence, progress)
                 if result is not None:
                     return result
         if route != "dense":

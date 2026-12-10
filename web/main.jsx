@@ -26,7 +26,7 @@ import { ModelForm, ProfileForm } from './configuration';
 import { TerminalPanel } from './dashboard';
 import { Home, WorkflowPage, SkillUpload, STAGES } from './workflow';
 import { DocsPage, ModelPage, ProfilesPage } from './pages';
-import { Button, Field, Heading, IconTile, Modal, Switch, Tabs, Tab } from './ui';
+import { Button, Field, Heading, IconTile, Modal, Switch } from './ui';
 import './styles.css';
 
 const MODEL_URL = 'http://models.sicarrier.com/v1';
@@ -51,10 +51,11 @@ const availablePages = [
   ...NAV.map(([id]) => id),
   ...STAGES.map(({ id }) => id),
 ];
-function pageFromHash() {
-  const candidate = window.location.hash.slice(1);
-  if (candidate === 'profiles' || candidate === 'model') return 'settings';
-  return availablePages.includes(candidate) ? candidate : 'home';
+const settingsSections = ['profiles', 'model'];
+
+function pageFromRoute(route) {
+  if (settingsSections.includes(route)) return 'settings';
+  return availablePages.includes(route) ? route : 'home';
 }
 
 function WorkspaceNavigation({ active, current, navigate }) {
@@ -96,22 +97,22 @@ function App() {
   const [actualState, setState] = useState(initialState);
   const [actualAuthenticated, setAuthenticated] = useState(false);
   const [demo, setDemo] = useState(false);
-  const [settingsTab, setSettingsTab] = useState(() => location.hash === '#model' ? 'model' : 'profiles');
   const state = demo ? demoState : actualState;
   const authenticated = demo || actualAuthenticated;
-  const [page, setPage] = useState(pageFromHash);
+  const [route, setRoute] = useState(() => window.location.hash.slice(1));
+  const page = pageFromRoute(route);
   const [visited, setVisited] = useState(() => [page]);
   const activePages = visited.includes(page) ? visited : [...visited, page];
   if (activePages !== visited) setVisited(activePages);
-  const syncPage = useEffectEvent(() => setPage(pageFromHash()));
   useEffect(() => {
-    const onHash = () => {
-      if (location.hash === '#model' || location.hash === '#profiles') setSettingsTab(location.hash.slice(1));
-      syncPage();
-    };
+    const onHash = () => setRoute(window.location.hash.slice(1));
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+  useEffect(() => {
+    if (route === 'settings') window.scrollTo(0, 0);
+    if (settingsSections.includes(route)) document.getElementById(route)?.scrollIntoView();
+  }, [route]);
   const [realSelected, selectReal] = useState(null);
   const [demoSelected, selectDemo] = useState(null);
   const selected = demo ? demoSelected : realSelected;
@@ -150,12 +151,11 @@ function App() {
     open({ type: 'login' });
   };
   const navigate = (next) => {
-    if (next === 'profiles' || next === 'model') {
-      setSettingsTab(next);
-      next = 'settings';
-    }
     window.location.hash = next;
-    setPage(next);
+    setRoute(next);
+    if (next === route && settingsSections.includes(next)) {
+      document.getElementById(next)?.scrollIntoView();
+    }
     setMobileOpen(false);
   };
   const run = async (task, inDialog = false) => {
@@ -377,8 +377,8 @@ function App() {
                 }}>演示模式</Switch>
               </Heading>
               {demo ? <p className="demo-notice" role="status">演示模式已开启。当前显示本地示例，实际配置和服务操作已隔离。</p> : null}
-              <Tabs items={[['profiles', '环境配置'], ['model', '模型设置']]} value={settingsTab} onValueChange={setSettingsTab}>
-                <Tab value="profiles" active={settingsTab === 'profiles'}>
+              <div className="settings-sections">
+                <section id="profiles" className="panel settings-card" aria-label="环境配置">
                   <ProfilesPage
                     profiles={state.profiles}
                     profile={profile}
@@ -400,11 +400,11 @@ function App() {
                       navigate('workspace');
                     }}
                   />
-                </Tab>
-                <Tab value="model" active={settingsTab === 'model'}>
+                </section>
+                <section id="model" className="panel settings-card" aria-label="模型配置">
                   <ModelPage state={state} openModel={openModel} activateModel={activateModel} />
-                </Tab>
-              </Tabs>
+                </section>
+              </div>
             </Activity>
           ) : null}
           {activePages.includes('docs') ? (

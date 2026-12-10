@@ -528,14 +528,18 @@ function Clarification({ questions, onSubmit, busy }) {
   );
 }
 
-function NodeSettings({ node, stage, skills, busy, save, formId }) {
-  const locked = node.status === 'done' || node.status === 'pending_images';
+function NodeSettings({ node, stage, skills, disabled, save, formId }) {
+  const skillItems = skills.map(({ name }) => ({ value: name, text: name }));
+  if (node.skill && !skills.some(({ name }) => name === node.skill)) {
+    skillItems.push({ value: node.skill, text: node.skill });
+  }
   return (
     <form
       id={formId}
       className="flow-section form"
       onSubmit={(event) => {
         event.preventDefault();
+        if (disabled) return;
         const fields = new FormData(event.currentTarget);
         const body = {
           skill: stage === 'word' ? 'wd2md' : fields.get('skill'),
@@ -560,15 +564,9 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
           <Dropdown
             name="skill"
             label="执行技能"
-            disabled={busy || locked}
-            defaultValue={
-              skills.find((skill) => skill.name === node.skill)?.name ||
-              skills[0]?.name
-            }
-            items={skills.map((skill) => ({
-              value: skill.name,
-              text: skill.name,
-            }))}
+            disabled={disabled}
+            defaultValue={node.skill || skills[0]?.name}
+            items={skillItems}
           />
         </label>
       ) : (
@@ -578,7 +576,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
         {stage === 'release' ? '流水线执行计划' : '补充说明（可选）'}
         <textarea
           name="prompt"
-          disabled={busy || locked}
+          disabled={disabled}
           rows={stage === 'release' ? 4 : 2}
           maxLength={24000}
           required={stage === 'release'}
@@ -591,7 +589,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
           <textarea
             className="mono-input"
             name="pipeline"
-            disabled={busy || locked}
+            disabled={disabled}
             rows={9}
             required
             defaultValue={
@@ -608,7 +606,7 @@ function NodeSettings({ node, stage, skills, busy, save, formId }) {
         </label>
       ) : null}
       <div className="flow-actions">
-        <Button disabled={busy || locked} type="submit" value="save">
+        <Button disabled={disabled} type="submit" value="save">
           保存配置
         </Button>
       </div>
@@ -838,7 +836,7 @@ function ImageTriage({ images, base, runId, busy, readOnly, submit }) {
               {current.status === 'need_convert' ? <small>源图片需要转换，请在验收时核对。</small> : null}
             </div>
             <Dropdown label={current.id + ' 的分类'} items={TRIAGE_ROUTES}
-              value={current.route || choices[current.id] || current.suggested} disabled={busy || readOnly}
+              value={readOnly ? (current.route || current.suggested) : (choices[current.id] || current.route || current.suggested)} disabled={busy || readOnly}
               onValueChange={(route) => setChoices((previous) => ({ ...previous, [current.id]: route }))} />
           </article>
         </div>
@@ -876,6 +874,7 @@ function ExecutionCard({
   canRun,
   busy,
   formId,
+  resume,
   base,
   stage,
   liveTokens,
@@ -924,18 +923,19 @@ function ExecutionCard({
             <Square size={14} />
             停止执行
           </Button>
-        ) : !['done', 'pending_images', 'question'].includes(node.status) && !node.triageImages ? (
+        ) : (
           <Button
             kind="primary"
-            type="submit"
-            form={formId}
+            type={resume ? "button" : "submit"}
+            form={resume ? undefined : formId}
+            onClick={resume}
             value="run"
             disabled={!canRun}
           >
             <Play size={14} />
             {stage === 'word' ? '开始转换' : '执行节点'}
           </Button>
-        ) : null}
+        )}
       </div>
       {running && node.wordProgress ? (
         <p role="status">{node.wordProgress.phase}{node.wordProgress.detail ? ' · ' + node.wordProgress.detail : ''}</p>
@@ -973,6 +973,17 @@ function ExecutionCard({
             <li>还没有执行记录。</li>
           )}
         </ol>
+      ) : null}
+      {node.answers?.length ? (
+        <section className="flow-section form">
+          <h2><CircleHelp size={19} /> 已确认的需求</h2>
+          {node.answers.map(({ question, answer }, index) => (
+            <label className="field" key={index}>
+              {question}
+              <textarea rows={2} value={answer} disabled />
+            </label>
+          ))}
+        </section>
       ) : null}
       {node.status === 'question' && !node.triageImages ? (
         <>
@@ -1097,11 +1108,15 @@ export function WorkflowPage({
   const needsReview = workflow?.stages.word.status === 'done' && !review;
   const reviewPending =
     needsReview && workflow?.stages.develop.status !== 'done';
+  const wordPrepared = page === 'word' && ['convert', 'review'].includes(node?.wd2md_phase);
+  const settingsDisabled = Boolean(busy || demo || readyForReview || wordPrepared || jobState === 'done');
   const activeStage = STAGES.find(
     (item) => workflow?.stages[item.id]?.status === 'running',
   );
   const canRun =
-    eligible && hasKey && !busy && (page !== 'develop' || !reviewPending);
+    eligible && hasKey && !busy &&
+    !['done', 'pending_images', 'question'].includes(jobState) &&
+    !node?.triageImages?.length && (page !== 'develop' || !reviewPending);
   const save = (body, immediately) =>
     action(async () => {
       if (body.pipeline !== undefined) {
@@ -1120,11 +1135,11 @@ export function WorkflowPage({
   const openWordReview = () => setTab('artifacts');
   const settings = node ? (
     <NodeSettings
-      key={node.skill + ':' + skills.length}
+      key={workflow.runId + ':' + node.skill + ':' + skills.length}
       node={node}
       stage={page}
       skills={skills}
-      busy={busy}
+      disabled={settingsDisabled}
       save={save}
       formId={formId}
     />
@@ -1137,6 +1152,10 @@ export function WorkflowPage({
       formId={formId}
       base={base}
       stage={page}
+      resume={wordPrepared ? () => action(() => {
+        setLiveTokens(null);
+        return post(page + '/run');
+      }) : undefined}
       liveTokens={liveTokens}
       stop={() => action(() => post('stop'))}
       uploadReview={(target, file) =>
@@ -1168,7 +1187,7 @@ export function WorkflowPage({
             <input
               type="file"
               accept=".docx"
-              disabled={busy || readyForReview || demo}
+              disabled={busy || readyForReview || wordPrepared || demo}
               onChange={(event) => {
                 const file = event.target.files[0];
                 event.target.value = '';
@@ -1188,7 +1207,7 @@ export function WorkflowPage({
         {workflow.source ? (
           <span>
             <Check size={15} />
-            源文档已上传
+            源文档已上传 · {workflow.sourceFiles?.find((name) => name.endsWith('.docx')) || 'source.docx'}
           </span>
         ) : null}
       </section>

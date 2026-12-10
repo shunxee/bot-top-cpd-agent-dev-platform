@@ -240,7 +240,7 @@ export function ModelPage({ state, openModel, activateModel }) {
     <>
       <Heading
         level={2}
-        title="模型设置"
+        title="模型配置"
         text="保存多个 OpenAI 兼容模型源，选择后供下一次 Agent 运行使用。"
       >
         <Button kind="primary" onClick={() => openModel()}>
