@@ -65,6 +65,27 @@ def revision_reply(response):
     raise RevisionReplyError("模型未返回唯一且有效的修订 JSON")
 
 
+def diagnostic_tail(path):
+    if path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+            return stream.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def diagnostic_excerpt(message):
+    message = re.sub(r"(?i)\b(?:authorization|api[-_ ]?key|password|passwd|secret|token|cookie)[\x22\x27]?\s*[:=]\s*[^\r\n]+",
+                     "[认证字段已隐藏]", message)
+    message = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [已隐藏]", message)
+    message = re.sub(r"(?i)\b(?:https?|ssh)://[^\s<>'\"]+", "[地址已隐藏]", message)
+    message = re.sub(r"(?<![\w/])(?:[A-Za-z]:[\\/]|/)[^\s<>'\"]+", "[路径已隐藏]", message)
+    message = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "[IP 已隐藏]", message)
+    return " ".join(message.split())[:350]
+
+
 def wd2md_question(message, option):
     return [{"question": message, "options": [option]}]
 
@@ -156,6 +177,112 @@ class Workflow:
                     image["preview"] = False
         state["busy"] = bool(self.worker)
         return state
+
+    def diagnostic_summary(self, profile, stage, include_errors=False):
+        """Build a bounded report without exporting documents, prompts or tool payloads."""
+        _, folder, state = self.location(profile)
+        node = state["stages"][stage]
+        status = node.get("status", "pending")
+        if status == "running" and not self.worker:
+            status = "interrupted"
+        lines = [
+            "CPD 工作流诊断摘要 v1",
+            "阶段: {} | 状态: {} | 正在执行: {}".format(stage, status, bool(self.worker)),
+            "时间 (UTC): " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "Python: {}.{}.{} | 系统: {}".format(*sys.version_info[:3], sys.platform),
+        ]
+        if folder is None:
+            return "\n".join(lines + ["本环境暂无运行记录。"])
+        self.assess_word_figures(folder, state)
+        lines[1] = "阶段: {} | 状态: {} | 正在执行: {}".format(
+            stage, status if status == "interrupted" else node["status"], bool(self.worker))
+        lines.append("运行编号: " + folder.name)
+        lines.append("待回答问题数: {}".format(len(node.get("questions", ()))))
+        latest = node.get("attempts", [])[-5:]
+        lines.append("最近执行记录: " + str(len(latest)))
+        for attempt in latest:
+            started = attempt.get("started", 0)
+            elapsed = max(0, int((attempt.get("ended") or time.time()) - started))
+            lines.append("- {} UTC | {} | {} 秒 | Token {}".format(
+                time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(started)),
+                attempt.get("status", "running"), elapsed, attempt.get("tokens", "未知")))
+
+        expected = {
+            "word": ("stage1-report.md", "requirements.md", "review_report.md", "wd2md-delivery.zip"),
+            "develop": ("development.md",),
+            "release": ("release-plan.md", "pipeline.log", "cpd-delivery.zip"),
+        }[stage]
+        lines.append("预期产物: " + " / ".join("{}={}".format(
+            name, "已生成" if (file := self.artifact(folder, state, stage, name)).is_file()
+            and not file.is_symlink() and file.stat().st_size else "未生成") for name in expected))
+
+        error_fields = [("阶段错误", node.get("error"))]
+        if stage == "word":
+            pending = [image for image in node.get("pendingFigureIds", []) if re.fullmatch(r"F[0-9]+", image)]
+            lines.extend((
+                "WD2MD: {} | 等待确认分流: {}".format(node.get("wd2md_phase", "prepare"), self.awaiting_triage(node)),
+                "原文 PDF: {} | 文稿已确认: {}".format((folder / "input" / "source.pdf").is_file(), bool(state.get("wordReview"))),
+                "待补图数量: {} | 图号: {}".format(len(pending), "、".join(pending[:30]) or "无"),
+            ))
+            for image, route in list(node.get("imageRoutes", {}).items())[:30]:
+                if re.fullmatch(r"F[0-9]+", image) and route in IMAGE_ROUTES:
+                    lines.append("- {} 分类: {}".format(image, route))
+            for label, progress in (("转换进度", node.get("wordProgress", {})),
+                                    ("修订进度", state.get("revisionProgress", {}))):
+                if progress.get("phase"):
+                    lines.append(label + ": " + diagnostic_excerpt(progress["phase"]))
+                    detail = re.match(r"^(?:F[0-9]+[ ]*)?(?:[0-9]+/[0-9]+)?", progress.get("detail", ""))
+                    if detail and detail[0].strip():
+                        lines[-1] += " " + detail[0].strip()
+            error_fields.append(("PDF 错误", node.get("pdfError")))
+            for image in pending[:12]:
+                failure = node.get("figureFailures", {}).get(image)
+                error_fields.append((image, failure))
+                if isinstance(failure, str):
+                    step = re.match(r"^(准备视觉输入|节点识别|连线核对|重新分流|组装时序图|组装 PlantUML|校验 PlantUML)"
+                                    r"(?:[ ]+([0-9]+/[0-9]+))?", failure)
+                    if step:
+                        lines.append("{} 停止位置: {}".format(image, step[0]))
+            for issue in state.get("revisionIssues", ())[-10:]:
+                if issue.get("status") == "error":
+                    error_fields.append(("修订错误", issue.get("message")))
+        if stage == "release":
+            pipeline = node.get("pipeline") or {}
+            lines.append("流水线命令数量: " + " | ".join(
+                "{}={}".format(name, len(pipeline.get(name, ()))) for name in ("package", "deploy", "it")))
+            phases = re.findall(r"(?m)^=== (package|deploy|it) ===[ \t]*$",
+                                diagnostic_tail(folder / stage / "pipeline.log"))
+            if phases:
+                lines.append("最近流水线阶段: " + phases[-1])
+
+        for line in reversed(diagnostic_tail(folder / stage / "agent.log").splitlines()):
+            if not line.startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "error":
+                continue
+            error = event.get("error")
+            if not isinstance(error, dict):
+                continue
+            name = error.get("name")
+            data = error.get("data")
+            if isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,80}", name):
+                lines.append("最近 OpenCode 错误类型: " + name)
+            if isinstance(data, dict):
+                ref = data.get("ref")
+                if isinstance(ref, str) and re.fullmatch(r"err_[A-Za-z0-9]{4,40}", ref):
+                    lines.append("OpenCode 错误引用: " + ref)
+                error_fields.append(("OpenCode 错误", data.get("message")))
+            break
+        if include_errors:
+            lines.extend("{}: {}".format(label, diagnostic_excerpt(message))
+                         for label, message in error_fields if isinstance(message, str) and message.strip())
+        else:
+            lines.append("检测到错误详情: {}".format(sum(bool(message) for _, message in error_fields)))
+        return "\n".join(lines)
 
     def existing(self, profile):
         root, folder, state = self.location(profile)

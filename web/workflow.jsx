@@ -869,6 +869,68 @@ function ImageTriage({ images, base, runId, busy, readOnly, submit }) {
   );
 }
 
+function DiagnosticSummary({ base, stage, close }) {
+  const [includeErrors, setIncludeErrors] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState(null);
+  const [copyStatus, setCopyStatus] = useState('');
+  const preview = useRef(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api(base + '/' + stage + '/diagnostics' + (includeErrors ? '?errors=1' : ''), {
+      signal: controller.signal,
+    }).then((data) => {
+      if (!controller.signal.aborted) setResult({ text: data.text });
+    }).catch((error) => {
+      if (!controller.signal.aborted) setResult({ error: error.message });
+    });
+    return () => controller.abort();
+  }, [base, stage, includeErrors, refresh]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(result.text);
+      setCopyStatus('已复制');
+    } catch {
+      preview.current?.focus();
+      preview.current?.select();
+      setCopyStatus('已选中文本，请按 Ctrl+C 复制。');
+    }
+  };
+
+  return (
+    <Modal title="运行诊断摘要" subtitle="预览后复制，可直接粘贴到聊天中。" close={close} wide>
+      <div className="form">
+        <label className="check-field">
+          <input type="checkbox" checked={includeErrors} onChange={(event) => {
+            setResult(null);
+            setCopyStatus('');
+            setIncludeErrors(event.target.checked);
+          }} />
+          附上错误详情（复制前请核对敏感信息）
+        </label>
+        {result?.text ? (
+          <label className="field">
+            诊断文本
+            <textarea className="mono-input" ref={preview} rows={14} value={result.text} readOnly />
+          </label>
+        ) : result?.error ? <p className="error" role="alert">{result.error}</p>
+          : <p role="status">正在生成诊断摘要…</p>}
+        <div className="flow-actions">
+          <Button type="button" onClick={() => {
+            setResult(null);
+            setCopyStatus('');
+            setRefresh((value) => value + 1);
+          }}>刷新摘要</Button>
+          <Button type="button" kind="primary" onClick={copy} disabled={!result?.text}>复制摘要</Button>
+          {copyStatus ? <span role="status">{copyStatus}</span> : null}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function ExecutionCard({
   node,
   canRun,
@@ -1039,6 +1101,7 @@ export function WorkflowPage({
   const [working, setWorking] = useState(false);
   const [automatic, setAutomatic] = useState(false);
   const [tab, setTab] = useState('run');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const base = profile ? 'workflow/' + profile.id : null;
   const report = useEffectEvent(notify);
   useEffect(() => {
@@ -1221,6 +1284,11 @@ export function WorkflowPage({
   const header = stage ? (
     <Heading title={stage.name} text={stage.detail}>
       <div className="workflow-heading-actions">
+        {base && authenticated ? (
+          <Button type="button" onClick={() => setDiagnosticsOpen(true)}>
+            <FileSearch size={15} /> 生成诊断摘要
+          </Button>
+        ) : null}
         <ConfirmButton
           label="重新开始"
           detail={followingStage
@@ -1262,6 +1330,9 @@ export function WorkflowPage({
   return (
     <>
       {header}
+      {diagnosticsOpen && base && stage ? (
+        <DiagnosticSummary base={base} stage={stage.id} close={() => setDiagnosticsOpen(false)} />
+      ) : null}
       <NodeContainer stage={stage}>
         {!stage ? (
           <section className="workflow-map" aria-label="CPD 工作流">

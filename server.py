@@ -506,6 +506,9 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if not route and method == "GET":
                 return self.reply(200, WORKFLOW.view(profile))
+            if len(route) == 2 and route[0] in STAGES and route[1] == "diagnostics" and method == "GET":
+                include_errors = parse_qs(parsed.query).get("errors") == ["1"]
+                return self.reply(200, {"text": WORKFLOW.diagnostic_summary(profile, route[0], include_errors)})
             if route == ["source"] and method == "PUT":
                 WORKFLOW.upload(profile, self.read_body(MAX_DOC))
                 return self.reply(200, WORKFLOW.view(profile))

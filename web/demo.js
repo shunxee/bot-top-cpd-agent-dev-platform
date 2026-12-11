@@ -71,6 +71,13 @@ export function demoResponse(path) {
   const id = Number(match[1]);
   const endpoint = match[2];
   if (!endpoint) return workflow(id);
+  const diagnostic = /^(word|develop|release)\/diagnostics$/.exec(endpoint);
+  if (diagnostic) {
+    const stage = diagnostic[1];
+    const { status, files } = workflow(id).stages[stage];
+    return { text: ['CPD 工作流诊断摘要 v1（演示）', '阶段: ' + stage,
+      '状态: ' + status, '产物: ' + (files.join('、') || '暂无')].join('\n') };
+  }
   if (endpoint.startsWith('activity/')) {
     return { revisions: { 'agent.log': 'demo-log' }, ...(!query ? { 'agent.log': log, tokens: 4510 } : {}) };
   }
