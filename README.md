@@ -1,6 +1,6 @@
 # CPD Agent 离线安装包
 
-适用于 SLES 15 SP7 x86_64。对应源码提交 `c39d36b`，随包提供 Python 3.11.18、Pillow 11.3.0、PyYAML 6.0.3、Pandoc 3.14 和 OpenCode 1.19.6。
+适用于 SLES 15 SP7 x86_64。对应源码提交 `39ba58a`，随包提供 Python 3.11.18、Pillow 11.3.0、PyYAML 6.0.3、Pandoc 3.14 和 OpenCode 1.19.6。
 
 下载 `.part-aa`、`.part-ab` 和 `.sha256` 三个文件，放到同一目录。
 
