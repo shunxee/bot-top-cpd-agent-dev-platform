@@ -26,6 +26,19 @@ from workflow import (STAGES, DEFAULT_SKILLS, IMAGE_TYPES, WD2MD, WorkflowError,
 IMAGE_ROUTES = ("fast", "seq", "dense", "ui", "skip")
 
 
+class FigureRouteMismatch(WorkflowError):
+    def __init__(self, route):
+        super().__init__("图片类型与当前转写规则不符：" + route)
+        self.route = route
+
+    @classmethod
+    def check(cls, text):
+        if isinstance(text, str):
+            match = re.fullmatch(r"TYPE_MISMATCH:\s*(seq|ui|diagram)", text.strip(), flags=re.I)
+            if match:
+                raise cls(match[1].lower())
+
+
 class RevisionReplyError(WorkflowError):
     """The model ran but did not provide a usable revision response."""
 
@@ -507,27 +520,31 @@ class Workflow:
             return ask("转写界面规约", "输出完整 Markdown 界面规约，保留原图可见字段和值。",
                        (original if max(width, height) <= 1800 else overview,), "ui_spec.md")
 
-        if route == "seq" and height >= 1600 and height >= width * 3:
-            sequence_rules = (rules / "diagram/diagram_seq.md").read_text(encoding="utf-8")
-            result = self.read_long_sequence(folder, profile, work, original, "根据片段生成新时序图，保留所有不确定项。",
-                                             sequence_rules, progress=progress)
-            code = result.get("replacement") if result else None
-            if not code:
-                raise WorkflowError("组装时序图：" + ((result or {}).get("question") or "模型没有返回有效源码"))
-        elif route == "dense" or (route == "fast" and max(width, height) > 2400):
+        if route == "seq" or route == "dense" or (route == "fast" and max(width, height) > 2400):
             cache = folder / "word" / "intermediate" / "figure-cache" / item["imageId"]
-            code = self.transcribe_dense(original, cache, ask, progress, rules, instructions)
+            route, code, _ = self.transcribe_complex_figure(
+                route if route == "seq" else "dense", folder, profile, work, original,
+                cache, ask, progress, rules, instructions,
+                on_route=lambda selected: item.update(imageRoute=selected),
+            )
         else:
-            template = "diagram/diagram_seq.md" if route == "seq" else "diagram/diagram_fast.md"
-            code = ask("图形识别与组装", "按原图转写完整 PlantUML 源码，保留节点、箭头、条件和不确定项。",
-                       (original,), template)
+            try:
+                code = ask("图形识别与组装", "按原图转写完整 PlantUML 源码，保留节点、箭头、条件和不确定项。",
+                           (original,), "diagram/diagram_fast.md")
+            except FigureRouteMismatch as error:
+                if error.route != "seq":
+                    raise
+                progress("切换到时序图转写", "使用原图")
+                item["imageRoute"] = "seq"
+                code, _ = self.transcribe_sequence_figure(folder, profile, work, original, ask, progress, rules)
 
         progress("校验 PlantUML")
         if not isinstance(code, str):
             raise WorkflowError("组装未生成 PlantUML 源码")
         code = code.strip()
-        if route == "dense" or (route == "fast" and max(width, height) > 2400):
-            self.validate_dense_reply(folder / "word", work, item["imageId"], code, rules)
+        if item["imageRoute"] in ("dense", "seq"):
+            self.validate_diagram_reply(folder / "word", work, item["imageId"], code, rules,
+                                      subtype="seq" if item["imageRoute"] == "seq" else "")
         item["rendered"] = self.check_revision_uml(work, "", code)
         item["figureUml"] = code
         return "[PlantUML 源码](./diagrams/" + item["imageId"] + ".puml)\n\n```plantuml\n" + code + "\n```"
@@ -540,6 +557,8 @@ class Workflow:
                       "输出格式以本次任务为准。不要使用工具或写文件，只返回 JSON。"
                       "结果放在 replacement 字段，确需澄清的问题放在 question 字段。\n{}\n{}").format(
                           image_id, task, template_text)
+            if template:
+                prompt += ('\n若规范要求返回 TYPE_MISMATCH，把该标记单独写入 replacement，省略 question。')
             if instructions:
                 prompt += "\n用户补充说明：" + instructions
             try:
@@ -547,14 +566,45 @@ class Workflow:
             except (WorkflowError, ValueError, OSError, subprocess.CalledProcessError) as error:
                 self.check_cancel()
                 raise WorkflowError("{} {}：{}".format(phase, detail, error)) from error
+            value = result.get("replacement")
+            FigureRouteMismatch.check(value)
             question = result.get("question")
             if isinstance(question, str) and question.strip():
                 raise WorkflowError("{} {}：{}".format(phase, detail, question[:600]))
-            value = result.get("replacement")
             if not isinstance(value, str) or not value.strip():
                 raise WorkflowError("{} {}：模型没有返回有效结果".format(phase, detail))
             return value.strip()
         return ask
+
+    def transcribe_sequence_figure(self, folder, profile, work, original, ask, progress, rules):
+        template = "diagram/diagram_seq.md"
+        context = "转写完整时序图，保留消息、分支、循环和无法确认的细节。"
+        result = self.read_long_sequence(
+            folder, profile, work, original, context,
+            (rules / template).read_text(encoding="utf-8"), progress=progress,
+        )
+        if result is None:
+            return ask("识别时序图", context + "仅返回 PlantUML 源码。", (original,), template), ""
+        question = result.get("question")
+        code = result.get("replacement")
+        if not isinstance(code, str) or not code.strip() or question:
+            raise WorkflowError("组装时序图：" + (question if isinstance(question, str) and question else "模型没有返回有效源码"))
+        uncertain = result.get("uncertain")
+        return code.strip(), " ".join(uncertain.strip()[:4000].split()) if isinstance(uncertain, str) else ""
+
+    def transcribe_complex_figure(self, route, folder, profile, work, original, cache,
+                                  ask, progress, rules, instructions, on_route):
+        if route == "dense":
+            on_route(route)
+            try:
+                return route, self.transcribe_dense(original, cache, ask, progress, rules, instructions), ""
+            except FigureRouteMismatch as error:
+                if error.route != "seq":
+                    raise
+                progress("切换到时序图转写", "使用原图")
+        on_route("seq")
+        code, note = self.transcribe_sequence_figure(folder, profile, work, original, ask, progress, rules)
+        return "seq", code, note
 
     def transcribe_dense(self, original, cache, ask, progress, rules, instructions=""):
         stages = (
@@ -593,27 +643,33 @@ class Workflow:
                         raise WorkflowError(phase + " " + detail + "：单片记录过长，请缩小图形范围")
                     record = {"bounds": bounds, "text": text}
                     save(path, record)
+                FigureRouteMismatch.check(record["text"])
                 entry = notes.setdefault(index, {"bounds": bounds})
                 entry["edges" if stage else "nodes"] = record["text"]
         return ask("组装 PlantUML", "用以下节点和连线事实合并重叠切片。保留跨区关系，"
                    "根据原图坐标和标签对齐同一节点，无法确认之处标为 TBD。只输出完整 PlantUML 源码。\n"
                    + json.dumps(list(notes.values()), ensure_ascii=False), (), "diagram/diagram_pass3.md")
 
-    def validate_dense_reply(self, output, work, image_id, code, rules):
+    def validate_diagram_reply(self, output, work, image_id, code, rules, subtype="", note=""):
         if not self.revision_uml_safe(code):
             raise WorkflowError("校验 PlantUML：组装没有返回一张有效的 UML 图")
         replies = work / "raw_replies"
         replies.mkdir(exist_ok=True)
         target = replies / (image_id + ".md")
-        target.write_text("image_id: {}\nimage_type: diagram\n\n".format(image_id)
-                          + "```plantuml\n" + code + "\n```\n", encoding="utf-8")
+        metadata = "image_id: {}\nimage_type: diagram\n".format(image_id)
+        if subtype:
+            metadata += "diagram_subtype: " + subtype + "\n"
+        if not note and "[TBD" in code:
+            note = "含 [TBD]，请核对原图"
+        target.write_text(metadata + "\n```plantuml\n" + code + "\n```\n"
+                          + ("\n### 不确定项\n- " + note + "\n" if note else ""), encoding="utf-8")
         with (output / "agent.log").open("ab") as log:
             try:
                 self.run_command([sys.executable, str(rules.parent / "scripts" / "lint_replies.py"),
                                   "--doc-dir", str(work)], output, os.environ, log, 120)
             except WorkflowError as error:
                 self.check_cancel()
-                raise WorkflowError("校验 PlantUML：复杂图源码未通过语法检查，详见执行日志") from error
+                raise WorkflowError("校验 PlantUML：图形源码未通过语法检查，详见执行日志") from error
         return target
 
     @staticmethod
@@ -1071,11 +1127,14 @@ class Workflow:
             os.replace(str(staging), str(root / generation))
         state["wordRevision"] = generation
         self.assess_word_figures(folder, state, revised)
-        failures = state["stages"]["word"].get("figureFailures", {})
+        word = state["stages"]["word"]
+        failures = word.get("figureFailures", {})
         for item in approved:
             item["status"] = "accepted"
             if item["kind"] == "figure":
                 failures.pop(item["imageId"], None)
+                if item.get("imageRoute") in IMAGE_ROUTES:
+                    word.setdefault("imageRoutes", {})[item["imageId"]] = item["imageRoute"]
         self.store(folder, state)
 
     def review(self, profile, notes):
@@ -1363,45 +1422,16 @@ class Workflow:
                 selected = route
                 if (route == "fast" and source and self.dense_dimensions(row)) or not image and route != "seq":
                     selected = "dense"
-                def run_sequence():
-                    original = self.original_diagram(doc, image_id) or image
-                    work = doc / "analysis" / image_id
-                    work.mkdir(parents=True, exist_ok=True)
-                    result = self.read_long_sequence(
-                        folder, profile, work, original,
-                        "首次转换时序图 " + image_id + "。无法确定的细节需标注，保留已辨认出的消息。",
-                        (prompts / simple["seq"]).read_text(encoding="utf-8"),
-                        progress=lambda phase, detail: on_progress(phase, image_id + " " + detail) if on_progress else None,
-                    )
-                    if result is not None:
-                        routes[image_id] = "seq"
-                        code = result.get("replacement")
-                        if not isinstance(code, str) or not self.revision_uml_safe(code.strip()):
-                            with (output / "agent.log").open("ab") as log:
-                                detail = result.get("question") or "分段处理未输出有效 PlantUML"
-                                log.write(("\n[WD2MD] {}：{}\n".format(image_id, detail)).encode())
-                            return True
-                        uncertain = result.get("uncertain")
-                        note = uncertain.strip()[:4000] if isinstance(uncertain, str) else ""
-                        note = " ".join(note.split()) if note else ("含 [TBD]，请核对原图" if "[TBD" in code else "无")
-                        target.write_text("image_id: {}\nimage_type: diagram\ndiagram_subtype: seq\n\n".format(image_id)
-                                          + "```plantuml\n" + code.strip() + "\n```\n\n### 不确定项\n- " + note + "\n",
-                                          encoding="utf-8")
-                        return True
-                    return False
-
                 try:
-                    if selected == "seq" and run_sequence():
-                        continue
-                    if image and selected in simple:
+                    if image and selected in ("ui", "fast"):
                         answer = run(simple[selected], target, image)
                         mismatch = re.search(r"TYPE_MISMATCH:\s*(ui|seq|diagram)", answer)
                         if mismatch:
                             selected = {"diagram": "fast"}.get(mismatch[1], mismatch[1])
-                            if selected != route:
-                                if selected == "seq" and run_sequence():
-                                    continue
+                            if selected != route and selected in ("ui", "fast"):
                                 answer = run(simple[selected], target, image)
+                            if selected == "seq":
+                                target.unlink(missing_ok=True)
                         if selected == "fast" and "NEED_MULTIPASS" in answer:
                             selected = "dense"
                 except (WorkflowError, OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -1410,7 +1440,7 @@ class Workflow:
                     target.unlink(missing_ok=True)
                     continue
                 routes[image_id] = selected
-                if selected == "dense" and not target.is_file():
+                if selected in ("dense", "seq") and not target.is_file():
                     analysis = doc / "analysis" / image_id
                     analysis.mkdir(parents=True, exist_ok=True)
                     def progress(phase, detail=""):
@@ -1423,9 +1453,13 @@ class Workflow:
                         original = source or self.original_diagram(doc, image_id) or image
                         cache = output / "intermediate" / "figure-cache" / image_id
                         ask = self.figure_model(folder, profile, image_id, analysis, prompts, progress, instructions)
-                        code = self.transcribe_dense(original, cache, ask, progress, prompts, instructions)
+                        selected, code, note = self.transcribe_complex_figure(
+                            selected, folder, profile, analysis, original, cache,
+                            ask, progress, prompts, instructions, on_route=lambda route: routes.update({image_id: route}),
+                        )
                         progress("校验 PlantUML")
-                        reply = self.validate_dense_reply(output, analysis, image_id, code, prompts)
+                        reply = self.validate_diagram_reply(output, analysis, image_id, code, prompts,
+                                                          subtype="seq" if selected == "seq" else "", note=note)
                         os.replace(str(reply), str(target))
                         failures.pop(image_id, None)
                     except (WorkflowError, OSError, ValueError) as error:

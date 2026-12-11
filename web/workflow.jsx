@@ -722,11 +722,11 @@ function WordPipeline({
     {
       key: 'complete',
       title: '完成',
-      label: reviewed ? '进入 CPD 自动开发' : pendingImages ? '待补图后继续' : '打开下一节点',
+      label: reviewed ? '进入 CPD 自动开发' : pendingImages ? '待补图后继续' : '确认文稿后继续',
       icon: Check,
       tone: reviewed ? 'done' : 'pending',
       action: complete,
-      disabled: pendingImages,
+      disabled: !reviewed,
     },
   ];
   return (
