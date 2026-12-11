@@ -38,10 +38,15 @@ class ModelFixture(BaseHTTPRequestHandler):
         elif "当前片段" in prompt:
             calls.append("分段")
             assert image
-            reply = {"header": "A x=100, B x=300", "replacement": "A -> B : 查询状态"}
+            reply = {"header": "A x=100, B x=300", "messages": [
+                {"from": "A", "to": "B", "arrow": "实线→", "message": "查询状态"},
+                {"from": "B", "to": "A", "arrow": "虚线←", "message": ""},
+                {"marker": "loop", "condition": "仍有数据"},
+            ]}
         elif "按从上到下的分段记录" in prompt:
             calls.append("组装")
             assert not image
+            assert all(text in prompt for text in ("A x=100, B x=300", "虚线←", "仍有数据"))
             if calls.count("组装") <= 2:
                 reply = "模拟模型漏掉最终 JSON"
             else:

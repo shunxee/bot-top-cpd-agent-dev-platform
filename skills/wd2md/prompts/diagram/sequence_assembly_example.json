@@ -1,0 +1,4 @@
+{
+  "replacement": "@startuml\nactor \"操作员\" as Operator\nparticipant \"控制器\" as Controller\nloop 等待设备就绪\n  Operator -> Controller: 读取设备状态\n  Controller --> Operator\nend\n@enduml",
+  "uncertain": "无"
+}

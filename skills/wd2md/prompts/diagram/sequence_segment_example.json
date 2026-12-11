@@ -1,0 +1,9 @@
+{
+  "header": "操作员 x=80；控制器 x=340",
+  "events": [
+    {"marker": "loop", "condition": "等待设备就绪"},
+    {"from": "操作员", "to": "控制器", "arrow": "实线→", "message": "读取设备状态"},
+    {"from": "控制器", "to": "操作员", "arrow": "虚线←", "message": ""},
+    {"marker": "end", "condition": ""}
+  ]
+}

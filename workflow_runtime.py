@@ -43,7 +43,29 @@ class RevisionReplyError(WorkflowError):
     """The model ran but did not provide a usable revision response."""
 
 
-def revision_reply(response):
+def sequence_event_reply(value):
+    """Normalize ordered observations from a single sequence image strip."""
+    event_fields = {"from", "to", "arrow", "message", "condition", "marker", "kind", "type"}
+    arrays = {}
+    for key, events in value.items():
+        if not isinstance(events, list):
+            continue
+        if not events:
+            if key == "events":
+                arrays[key] = events
+            continue
+        if all(isinstance(event, dict)
+               and any(isinstance(event.get(field), str) and event[field].strip()
+                       for field in event_fields) for event in events):
+            arrays[key] = events
+    if "events" in arrays:
+        return {"header": value.get("header"), "events": arrays["events"]}
+    if len(arrays) == 1:
+        return {"header": value.get("header"), "events": next(iter(arrays.values()))}
+    return None
+
+
+def revision_reply(response, sequence_segment=False):
     response = response.strip()
     if not response:
         raise RevisionReplyError("模型未返回最终答复")
@@ -60,6 +82,10 @@ def revision_reply(response):
         if any(isinstance(value.get(key), str) and value[key].strip()
                for key in ("replacement", "question")):
             candidates.append(value)
+        elif sequence_segment:
+            normalized = sequence_event_reply(value)
+            if normalized is not None:
+                candidates.append(normalized)
     if len(candidates) == 1:
         return candidates[0]
     raise RevisionReplyError("模型未返回唯一且有效的修订 JSON")
@@ -865,7 +891,7 @@ class Workflow:
                 return route
         return "fast"
 
-    def revision_model(self, folder, profile, work, prompt, attachments):
+    def revision_model(self, folder, profile, work, prompt, attachments, sequence_segment=False):
         output = folder / "word"
         args, env, close = self.agent(work, prompt, "revision", folder,
                                       Path(profile["cpdPath"]), Path(profile["testPath"]),
@@ -891,7 +917,7 @@ class Workflow:
                         parts.append(event.get("part", {}).get("text", ""))
         finally:
             close()
-        return revision_reply("".join(parts))
+        return revision_reply("".join(parts), sequence_segment=sequence_segment)
 
     @staticmethod
     def sequence_strips(source, work):
@@ -933,15 +959,18 @@ class Workflow:
         strips = self.sequence_strips(source, work)
         if not strips:
             return None
+        examples = self.skill_paths()[WD2MD].parent / "prompts" / "diagram"
+        segment_example = (examples / "sequence_segment_example.json").read_text(encoding="utf-8").strip()
+        assembly_example = (examples / "sequence_assembly_example.json").read_text(encoding="utf-8").strip()
         notes = []
         header = "待从图头识别。"
         output = folder / "word" / "agent.log"
 
-        def ask(phase, detail, prompt, images):
+        def ask(phase, detail, prompt, images, **reply_format):
             if progress:
                 progress(phase, detail)
             try:
-                return self.revision_model(folder, profile, work, prompt, images)
+                return self.revision_model(folder, profile, work, prompt, images, **reply_format)
             except RevisionReplyError as error:
                 if progress:
                     progress(phase, (detail + " · 重试回复格式").strip(" ·"))
@@ -952,7 +981,7 @@ class Workflow:
                     folder, profile, work,
                     prompt + '\n上次最终回复缺少有效 JSON。直接以 { 开头、以 } 结尾，'
                     '输出一个对象。不要输出解释或代码围栏。',
-                    images,
+                    images, **reply_format,
                 )
 
         for index, (file, top, bottom, core_start, core_end) in enumerate(strips, 1):
@@ -961,8 +990,9 @@ class Workflow:
                 log.write(("\n[WD2MD] 时序长图分段 {}/{} · 原图 Y={}–{}\n".format(
                     index, len(strips), top, bottom - 1)).encode())
             prompt = (
-                "识别附件中的全宽切片。只输出一个 JSON 对象，replacement 是逐行事实记录，"
-                "包括箭头两端及方向、原样消息、alt/else/loop 的开闭和条件，按从上到下排序。"
+                "识别附件中的全宽切片。只输出 JSON 对象：header 为字符串，events 为按从上到下排序的数组。"
+                "消息元素使用 from、to、arrow、message 字段，空白消息保持为空；"
+                "alt/else/loop 开闭使用 marker 与 condition 字段。无事件时返回空 events 数组。"
                 "附件像素 Y={} 到 {} 是当前主读区间（左闭右开）。用箭头所在行判断归属，"
                 "主读区内的事件全部记录，即使同名事件可能在其他段出现。主读区外只用于辨认跨段关系。"
                 "跨段条件仅记录可见的开头或结尾。看不清处写 [TBD: 区域与原因]，不要猜测。"
@@ -970,15 +1000,18 @@ class Workflow:
                 "后续段只用 header 识别生命线；若图头不清楚，使用生命线横向坐标作为临时标识，继续记录能辨认的事件。"
                 "\n当前片段 {}/{}，对应原图 Y={}–{}。图头记录：{}"
             ).format(core_start, core_end, index, len(strips), top, bottom - 1, header)
+            prompt += "\n输出结构示例（字段值仅示意，依据附件填写）：\n" + segment_example
             try:
-                result = ask("识别时序消息与条件", detail, prompt, (file,))
+                result = ask("识别时序消息与条件", detail, prompt, (file,), sequence_segment=True)
             except RevisionReplyError as error:
                 raise WorkflowError("时序图第 {} 段（原图 Y={}–{}）：{}，已重试一次".format(
                     detail, top + core_start, top + core_end - 1, error)) from error
-            fact = result.get("replacement")
-            if not isinstance(fact, str) or not fact.strip():
-                fact = "[TBD: 原图 Y={}–{}，该段未能识别]".format(top + core_start, top + core_end - 1)
-            fact = fact.strip()[:12000]
+            fact = result.get("events")
+            if fact is None:
+                replacement = result.get("replacement")
+                fact = replacement.strip()[:12000] if isinstance(replacement, str) and replacement.strip() else (
+                    "[TBD: 原图 Y={}–{}，该段未能识别]".format(top + core_start, top + core_end - 1)
+                )
             if index == 1:
                 detected = result.get("header")
                 header = detected.strip()[:4000] if isinstance(detected, str) and detected.strip() else "未识别出图头，请按横向坐标记录。"
@@ -990,7 +1023,8 @@ class Workflow:
             "不猜测缺失文字，将未确认处保留为 [TBD]。修订时只改用户指定的问题。"
             "忽略原规则中的文件写入模板，本次只返回 JSON：replacement 为完整 PlantUML 源码，"
             "uncertain 为需要复核的文字说明。仅当当前修订确实缺少关键信息时返回 question，并注明需要哪段或哪个条件。"
-            "\n规则：\n" + sequence_rules + "\n按从上到下的分段记录：\n"
+            "\n输出结构示例（字段值仅示意，依据分段事实填写）：\n" + assembly_example
+            + "\n规则：\n" + sequence_rules + "\n按从上到下的分段记录：\n"
             + json.dumps(notes, ensure_ascii=False) + "\n图头记录：" + header + "\n任务上下文：\n" + context
         )
         try:

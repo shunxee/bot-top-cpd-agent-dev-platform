@@ -2,6 +2,15 @@
 
 > **CPD 平台内运行**：平台自动传入路径。阶段 1 完成后，用户在网页看缩略图，可采纳预选、修改任意图片分类，或将任意图片（包括全部图片）交给 Agent。无图时直接继续。分流表是运行内部文件，无需下载、填写或上传。平台用 OpenCode 图片附件启动串行独立会话完成分类和转写，主控会话只读文本。无法识别的图保留原图并在验收报告标出。最终 PDF 和 Markdown 比对仍须确认。下文的手工 CSV、视觉操作和滚动发布适用于脱离 CPD 平台单独运行。平台在全部转写会话结束后统一执行 lint 和 finalize，带 [PENDING] 的转换稿会停在待补图。 若复杂图切片返回 `TYPE_MISMATCH: seq`，平台停止复杂图双轮识别，使用原图切换到时序图流程。
 
+## CPD 平台接受的长时序图 JSON
+
+| 步骤 | 最终回复 | 示例 |
+| --- | --- | --- |
+| 分段读图 | 返回 `header` 和有序的 `events`。第一段用 `header` 记录参与者及横向位置，后续段可填空字符串。无事件时用 `"events": []`。空白回包保留 `"message": ""`。 | [分段读图示例](../prompts/diagram/sequence_segment_example.json) |
+| 最终组装 | `replacement` 是从 `@startuml` 到 `@enduml` 的完整源码字符串。可用 `uncertain` 记录待核对项。 | [最终组装示例](../prompts/diagram/sequence_assembly_example.json) |
+
+每次调用只返回一个 JSON 对象。示例中的值仅用于说明字段结构。分段读图也兼容旧版的 `replacement` 文本，以及可唯一识别的 `messages` 等非空事件数组。只有 `header` 的对象缺少分段结果。需要补充关键信息时，可以返回 `{"question":"请补充可读的循环退出条件。"}`。
+
 ## 0. 运行参数（启动先解析环境变量）
 - **技能根目录 `$env:WD_SKILL_DIR`**：当前已加载的 `wd2md/SKILL.md` 所在的绝对目录（只读）
 - **项目工作区 `$env:WD_WORK_ROOT`**：用户传入的 `work_root`（未传则取当前打开的项目根目录）
