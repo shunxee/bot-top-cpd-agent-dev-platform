@@ -1,5 +1,6 @@
 """Loopback-only Chat Completions relay with bounded pre-stream retries."""
 import hmac
+import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import random
 import secrets
@@ -59,13 +60,22 @@ class ModelGateRelay:
                 except ValueError:
                     self.send_error(413)
                     return
+                try:
+                    body = json.loads(self.rfile.read(size))
+                    if not isinstance(body, dict):
+                        raise ValueError()
+                except (ValueError, UnicodeError):
+                    self.send_error(400, "Invalid chat completion request")
+                    return
+                body.pop("max_tokens", None)
+                body.pop("max_completion_tokens", None)
                 headers = {
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream, application/json",
                 }
                 if settings.get("authMode") != "none":
                     headers["Authorization"] = "Bearer " + settings["key"]
-                request = Request(endpoint, data=self.rfile.read(size), headers=headers)
+                request = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers)
                 for attempt in range(RETRY_POLICY["maxRetries"] + 1):
                     if stop.is_set():
                         return

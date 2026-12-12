@@ -21,6 +21,7 @@ class ModelFixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert "max_tokens" not in body and "max_completion_tokens" not in body
         content = [part for message in body["messages"] if message["role"] == "user"
                    for part in (message["content"] if isinstance(message["content"], list)
                                 else [{"type": "text", "text": message["content"]}])]
@@ -36,13 +37,19 @@ class ModelFixture(BaseHTTPRequestHandler):
             assert image
             reply = {"replacement": "TYPE_MISMATCH: seq", "question": "检测到时序图"}
         elif "当前片段" in prompt:
-            calls.append("分段")
             assert image
-            reply = {"header": "A x=100, B x=300", "messages": [
-                {"from": "A", "to": "B", "arrow": "实线→", "message": "查询状态"},
-                {"from": "B", "to": "A", "arrow": "虚线←", "message": ""},
-                {"marker": "loop", "condition": "仍有数据"},
-            ]}
+            assert body.get("reasoning_effort") == "low", sorted(body)
+            assert "对应原图 Y=" not in prompt
+            if "当前片段 2/3，" in prompt:
+                calls.append("分段无最终答复")
+                reply = ""
+            else:
+                calls.append("子片" if "· 子片" in prompt else "分段")
+                reply = {"header": "A x=100, B x=300", "messages": [
+                    {"from": "A", "to": "B", "arrow": "实线→", "message": "查询状态"},
+                    {"from": "B", "to": "A", "arrow": "虚线←", "message": ""},
+                    {"marker": "loop", "condition": "仍有数据"},
+                ]}
         elif "按从上到下的分段记录" in prompt:
             calls.append("组装")
             assert not image
@@ -118,6 +125,7 @@ def run(root, upstream):
     assert "组装时序图" in word["figureFailures"]["F001"], word
     assert upstream.calls[:2] == ["改道", "分段"], upstream.calls
     assert upstream.calls.count("组装") == 2, upstream.calls
+    assert upstream.calls.count("分段无最终答复") == 1 and upstream.calls.count("子片") == 2, upstream.calls
     _, folder, _ = workflow.location(profile)
     if not word["pdfReady"]:
         # Exercise the upload path with a synthetic review PDF when LibreOffice is absent.
@@ -132,10 +140,12 @@ def run(root, upstream):
     print("PASS dense-to-sequence routing, malformed reply retry, and pending completion gate", flush=True)
 
     run_id = view["runId"]
+    before_retry = len(upstream.calls)
     workflow.start_figure_retry(profile, {"run": run_id, "imageId": "F001"})
     view = view_after_run(workflow, profile)
     issue = view["revisionIssues"][0]
     assert issue["status"] == "draft", issue
+    assert all("分段" not in call and call != "子片" for call in upstream.calls[before_retry:]), upstream.calls
     workflow.edit_revision(profile, "accept", {"run": run_id, "id": issue["id"]})
     workflow.merge_revisions(profile, {"run": run_id})
     workflow.review(profile, "")

@@ -9,6 +9,8 @@
 | 分段读图 | 返回 `header` 和有序的 `events`。第一段用 `header` 记录参与者及横向位置，后续段可填空字符串。无事件时用 `"events": []`。空白回包保留 `"message": ""`。 | [分段读图示例](../prompts/diagram/sequence_segment_example.json) |
 | 最终组装 | `replacement` 是从 `@startuml` 到 `@enduml` 的完整源码字符串。可用 `uncertain` 记录待核对项。 | [最终组装示例](../prompts/diagram/sequence_assembly_example.json) |
 
+平台按附件自身的行范围划定主读区，原图坐标用于运行日志。使用内置 StarMind 时，逐片识别以低推理强度调用。平台保存已完成的可用分段记录。若整段缺少最终答复或格式无效，平台将该段沿纵向拆成两个子片，保留重叠边缘供判断边界，再分别识别。子片仍失败时保留「待补图」，下次重试复用已有分段和子片。
+
 每次调用只返回一个 JSON 对象。示例中的值仅用于说明字段结构。分段读图也兼容旧版的 `replacement` 文本，以及可唯一识别的 `messages` 等非空事件数组。只有 `header` 的对象缺少分段结果。需要补充关键信息时，可以返回 `{"question":"请补充可读的循环退出条件。"}`。
 
 ## 0. 运行参数（启动先解析环境变量）

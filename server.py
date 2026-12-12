@@ -143,6 +143,8 @@ def validate_profile(body):
 
 def opencode_config(settings, relay):
     model = {
+        # OpenCode requires this metadata for custom providers. The relay
+        # removes the generated request budget before calling the model.
         "limit": {"context": 256000, "output": 8192},
         "modalities": {"input": ["text", "image"], "output": ["text"]},
         "variants": {level: {"reasoningEffort": value} for level, value in
@@ -193,7 +195,7 @@ def opencode_env(settings, relay, configuration):
     return env
 
 
-def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None):
+def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None, compact_vision=False):
     settings = config()
     if not model_ready(settings):
         raise WorkflowError("请先配置并启用模型源")
@@ -219,6 +221,8 @@ def workflow_agent(cwd, prompt, stage, folder, cpd, tests, image=None):
     project_dir = str(Path(cwd).resolve())
     env["PWD"] = project_dir
     args = [str(OPENCODE), "run", "--dir", project_dir, "--format", "json", "--thinking"]
+    if compact_vision and settings.get("id") == "starmind":
+        args.extend(["--variant", "low"])
     if image is not None:
         args.extend(["--file"] + ([str(path) for path in image] if isinstance(image, tuple) else [str(image)]))
     return args + ["--", prompt], env, relay.close

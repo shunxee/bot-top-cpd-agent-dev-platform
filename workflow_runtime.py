@@ -265,8 +265,8 @@ class Workflow:
                 failure = node.get("figureFailures", {}).get(image)
                 error_fields.append((image, failure))
                 if isinstance(failure, str):
-                    step = re.match(r"^(准备视觉输入|节点识别|连线核对|重新分流|组装时序图|组装 PlantUML|校验 PlantUML)"
-                                    r"(?:[ ]+([0-9]+/[0-9]+))?", failure)
+                    step = re.match(r"^(准备视觉输入|节点识别|连线核对|重新分流|组装时序图|组装 PlantUML|校验 PlantUML|时序图第)"
+                                    r"(?:[ ]+[0-9]+/[0-9]+(?: · 子片 [12]/2)?)?", failure)
                     if step:
                         lines.append("{} 停止位置: {}".format(image, step[0]))
             for issue in state.get("revisionIssues", ())[-10:]:
@@ -893,9 +893,10 @@ class Workflow:
 
     def revision_model(self, folder, profile, work, prompt, attachments, sequence_segment=False):
         output = folder / "word"
+        options = {"compact_vision": True} if sequence_segment else {}
         args, env, close = self.agent(work, prompt, "revision", folder,
                                       Path(profile["cpdPath"]), Path(profile["testPath"]),
-                                      image=attachments or None)
+                                      image=attachments or None, **options)
         try:
             path = output / "agent.log"
             with path.open("ab") as log:
@@ -904,6 +905,7 @@ class Workflow:
             with path.open("rb") as events:
                 events.seek(start)
                 parts = []
+                finish = {}
                 for line in events:
                     try:
                         event = json.loads(line)
@@ -915,9 +917,23 @@ class Workflow:
                         raise WorkflowError("模型执行失败，请查看 Agent 日志")
                     if event.get("type") == "text":
                         parts.append(event.get("part", {}).get("text", ""))
+                    elif event.get("type") == "step_finish" and isinstance(event.get("part"), dict):
+                        finish = event["part"]
         finally:
             close()
-        return revision_reply("".join(parts), sequence_segment=sequence_segment)
+        response = "".join(parts)
+        if not response.strip() and finish:
+            reason = finish.get("reason")
+            tokens = finish.get("tokens")
+            details = []
+            if reason in ("stop", "length", "content-filter", "tool-calls", "error", "other", "unknown"):
+                details.append("结束原因=" + reason)
+            if isinstance(tokens, dict):
+                details.extend("{}={}".format(name, tokens[name]) for name in ("output", "reasoning")
+                               if type(tokens.get(name)) is int)
+            if details:
+                raise RevisionReplyError("模型未返回最终答复（{}）".format("，".join(details)))
+        return revision_reply(response, sequence_segment=sequence_segment)
 
     @staticmethod
     def sequence_strips(source, work):
@@ -946,6 +962,20 @@ class Workflow:
                 return strips
         except (OSError, Image.DecompressionBombError):
             return []
+
+    @staticmethod
+    def split_sequence_strip(strip):
+        from PIL import Image
+        file, top, _, core_start, core_end = strip
+        middle = (core_start + core_end) // 2
+        with Image.open(file) as source:
+            for index, (start, end) in enumerate(((core_start, middle), (middle, core_end)), 1):
+                crop_start = 0 if index == 1 else max(0, start - 80)
+                crop_end = source.height if index == 2 else min(source.height, end + 80)
+                target = file.with_name("{}-{}.png".format(file.stem, index))
+                with source.crop((0, crop_start, source.width, crop_end)) as fragment:
+                    fragment.save(target)
+                yield target, top + crop_start, top + crop_end, start - crop_start, end - crop_start
 
     @staticmethod
     def original_diagram(doc, image_id):
@@ -984,38 +1014,92 @@ class Workflow:
                     images, **reply_format,
                 )
 
-        for index, (file, top, bottom, core_start, core_end) in enumerate(strips, 1):
-            detail = "{}/{}".format(index, len(strips))
-            with output.open("ab") as log:
-                log.write(("\n[WD2MD] 时序长图分段 {}/{} · 原图 Y={}–{}\n".format(
-                    index, len(strips), top, bottom - 1)).encode())
+        digest = hashlib.sha256()
+        with source.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                digest.update(chunk)
+        cache = folder / "word" / "intermediate" / "sequence-cache" / digest.hexdigest()
+        cache.mkdir(parents=True, exist_ok=True)
+
+        def read_strip(strip, detail, first, smaller=False):
+            file, top, bottom, core_start, core_end = strip
             prompt = (
                 "识别附件中的全宽切片。只输出 JSON 对象：header 为字符串，events 为按从上到下排序的数组。"
                 "消息元素使用 from、to、arrow、message 字段，空白消息保持为空；"
                 "alt/else/loop 开闭使用 marker 与 condition 字段。无事件时返回空 events 数组。"
-                "附件像素 Y={} 到 {} 是当前主读区间（左闭右开）。用箭头所在行判断归属，"
+                "附件本身从顶边向下第 {} 行（含）至第 {} 行（不含）为主读区。"
+                "只看附件内箭头所在行，直接判定是否在主读区，省略坐标换算和推导过程。"
                 "主读区内的事件全部记录，即使同名事件可能在其他段出现。主读区外只用于辨认跨段关系。"
                 "跨段条件仅记录可见的开头或结尾。看不清处写 [TBD: 区域与原因]，不要猜测。"
-                "第一段在 JSON 的 header 字符串中单独记录参与者、顺序和横向位置。"
-                "后续段只用 header 识别生命线；若图头不清楚，使用生命线横向坐标作为临时标识，继续记录能辨认的事件。"
-                "\n当前片段 {}/{}，对应原图 Y={}–{}。图头记录：{}"
-            ).format(core_start, core_end, index, len(strips), top, bottom - 1, header)
+                "需要识别图头时，在 header 中记录参与者、顺序和横向位置。"
+                "其他片段按已有图头或横向坐标识别生命线。"
+                "\n当前片段 {}，图头记录：{}。本片需要识别图头：{}。"
+            ).format(core_start, core_end, detail, header, "是" if first else "否")
+            prompt += "\n优先提交已辨认的事件；条件读不清就标 [TBD]，继续记录后面的事件。"
             prompt += "\n输出结构示例（字段值仅示意，依据附件填写）：\n" + segment_example
+            if smaller:
+                prompt += "\n本次只识别较短的局部，直接返回 JSON。保留可辨认的消息和边界。"
+            key = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            path = cache / (key + ".json")
+            saved = load(path, None)
+            phase = "识别时序消息与条件"
+            if saved:
+                if saved.get("split"):
+                    raise RevisionReplyError("复用已缩小的片段范围")
+                if progress:
+                    progress(phase, detail + "（复用）")
+                return saved
+            with output.open("ab") as log:
+                log.write(("\n[WD2MD] 时序长图分段 {} · 原图 Y={}–{}\n".format(
+                    detail, top, bottom - 1)).encode())
+            if progress:
+                progress(phase, detail)
             try:
-                result = ask("识别时序消息与条件", detail, prompt, (file,), sequence_segment=True)
-            except RevisionReplyError as error:
-                raise WorkflowError("时序图第 {} 段（原图 Y={}–{}）：{}，已重试一次".format(
-                    detail, top + core_start, top + core_end - 1, error)) from error
+                result = self.revision_model(folder, profile, work, prompt, (file,), sequence_segment=True)
+            except RevisionReplyError:
+                if not smaller:
+                    save(path, {"split": True})
+                raise
+            if "events" in result or result.get("replacement"):
+                save(path, result)
+            return result
+
+        def record(result, strip, first):
+            nonlocal header
+            _, top, _, core_start, core_end = strip
             fact = result.get("events")
             if fact is None:
                 replacement = result.get("replacement")
                 fact = replacement.strip()[:12000] if isinstance(replacement, str) and replacement.strip() else (
                     "[TBD: 原图 Y={}–{}，该段未能识别]".format(top + core_start, top + core_end - 1)
                 )
-            if index == 1:
+            if first:
                 detected = result.get("header")
                 header = detected.strip()[:4000] if isinstance(detected, str) and detected.strip() else "未识别出图头，请按横向坐标记录。"
             notes.append(fact)
+        for index, strip in enumerate(strips, 1):
+            detail = "{}/{}".format(index, len(strips))
+            self.check_cancel()
+            try:
+                result = read_strip(strip, detail, index == 1)
+            except RevisionReplyError as error:
+                if progress:
+                    progress("缩小失败片段", detail)
+                with output.open("ab") as log:
+                    log.write(("\n[WD2MD] 时序图 {} · {}，缩小原图范围后继续\n".format(detail, error)).encode())
+                for part, fragment in enumerate(self.split_sequence_strip(strip), 1):
+                    self.check_cancel()
+                    fragment_detail = "{} · 子片 {}/2".format(detail, part)
+                    first = index == 1 and part == 1
+                    try:
+                        result = read_strip(fragment, fragment_detail, first, smaller=True)
+                    except RevisionReplyError as smaller_error:
+                        _, top, _, core_start, core_end = fragment
+                        raise WorkflowError("时序图第 {}（原图 Y={}–{}）：{}".format(
+                            fragment_detail, top + core_start, top + core_end - 1, smaller_error)) from smaller_error
+                    record(result, fragment, first)
+            else:
+                record(result, strip, index == 1)
         prompt = (
             "使用 WD2MD 时序图规则，把以下按原图顺序排列的片段事实合并成一张 PlantUML。"
             "保留参与者、消息方向、先后顺序和跨切片的 alt/else/loop 条件与开闭顺序。"
