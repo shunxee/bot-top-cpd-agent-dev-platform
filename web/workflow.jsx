@@ -869,24 +869,26 @@ function ImageTriage({ images, base, runId, busy, readOnly, submit }) {
   );
 }
 
-function DiagnosticSummary({ base, stage, close }) {
-  const [includeErrors, setIncludeErrors] = useState(false);
-  const [refresh, setRefresh] = useState(0);
+function DiagnosticSummary({ base, stage, demo, close }) {
+  const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
   const preview = useRef(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    api(base + '/' + stage + '/diagnostics' + (includeErrors ? '?errors=1' : ''), {
-      signal: controller.signal,
-    }).then((data) => {
-      if (!controller.signal.aborted) setResult({ text: data.text });
-    }).catch((error) => {
-      if (!controller.signal.aborted) setResult({ error: error.message });
-    });
-    return () => controller.abort();
-  }, [base, stage, includeErrors, refresh]);
+  const diagnose = async () => {
+    setRunning(true);
+    setResult(null);
+    setCopyStatus('');
+    try {
+      const data = await api(base + '/' + stage + '/diagnostics',
+        demo ? undefined : { method: 'POST', body: {} });
+      setResult({ text: data.text });
+    } catch (error) {
+      setResult({ error: error.message });
+    } finally {
+      setRunning(false);
+    }
+  };
 
   const copy = async () => {
     try {
@@ -900,30 +902,25 @@ function DiagnosticSummary({ base, stage, close }) {
   };
 
   return (
-    <Modal title="运行诊断摘要" subtitle="预览后复制，可直接粘贴到聊天中。" close={close} wide>
-      <div className="form">
-        <label className="check-field">
-          <input type="checkbox" checked={includeErrors} onChange={(event) => {
-            setResult(null);
-            setCopyStatus('');
-            setIncludeErrors(event.target.checked);
-          }} />
-          附上错误详情（复制前请核对敏感信息）
-        </label>
-        {result?.text ? (
-          <label className="field">
-            诊断文本
-            <textarea className="mono-input" ref={preview} rows={14} value={result.text} readOnly />
-          </label>
-        ) : result?.error ? <p className="error" role="alert">{result.error}</p>
-          : <p role="status">正在生成诊断摘要…</p>}
+    <Modal title="运行诊断摘要" close={close} wide>
+      <div className="form" aria-busy={running}>
+        {running ? <p role="status">OpenCode 正在分析当前阶段的运行记录…</p>
+          : result?.text ? (
+            <label className="field">
+              调查报告
+              <textarea className="mono-input" ref={preview} rows={14} value={result.text} readOnly />
+              <small>复制前请检查报告中的敏感信息。</small>
+            </label>
+          ) : result?.error ? <p className="error" role="alert">{result.error}</p>
+          : <p>开始后，OpenCode 会在独立会话中分析当前阶段的近期日志和错误摘要。结果会显示在这里，诊断会话结束后自动清理。</p>}
         <div className="flow-actions">
-          <Button type="button" onClick={() => {
-            setResult(null);
-            setCopyStatus('');
-            setRefresh((value) => value + 1);
-          }}>刷新摘要</Button>
-          <Button type="button" kind="primary" onClick={copy} disabled={!result?.text}>复制摘要</Button>
+          {result?.text ? (
+            <Button type="button" kind="primary" onClick={copy}>复制报告</Button>
+          ) : (
+            <Button type="button" kind="primary" onClick={diagnose} disabled={running}>
+              {running ? '诊断中…' : result?.error ? '重新诊断' : '确认并开始诊断'}
+            </Button>
+          )}
           {copyStatus ? <span role="status">{copyStatus}</span> : null}
         </div>
       </div>
@@ -1331,7 +1328,7 @@ export function WorkflowPage({
     <>
       {header}
       {diagnosticsOpen && base && stage ? (
-        <DiagnosticSummary base={base} stage={stage.id} close={() => setDiagnosticsOpen(false)} />
+        <DiagnosticSummary base={base} stage={stage.id} demo={demo} close={() => setDiagnosticsOpen(false)} />
       ) : null}
       <NodeContainer stage={stage}>
         {!stage ? (

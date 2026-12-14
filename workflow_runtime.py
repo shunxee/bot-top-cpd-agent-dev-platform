@@ -23,6 +23,7 @@ from workflow import (STAGES, DEFAULT_SKILLS, IMAGE_TYPES, WD2MD, WorkflowError,
                       save, validated_pipeline, zip_entries)
 
 
+WD2MD_SESSION_TIMEOUT = 20 * 60
 IMAGE_ROUTES = ("fast", "seq", "dense", "ui", "skip")
 
 
@@ -37,6 +38,11 @@ class FigureRouteMismatch(WorkflowError):
             match = re.fullmatch(r"TYPE_MISMATCH:\s*(seq|ui|diagram)", text.strip(), flags=re.I)
             if match:
                 raise cls(match[1].lower())
+
+
+class CommandTimeout(WorkflowError):
+    def __init__(self, seconds):
+        super().__init__("执行超时（{} 秒），请查看日志".format(seconds))
 
 
 class RevisionReplyError(WorkflowError):
@@ -309,6 +315,59 @@ class Workflow:
         else:
             lines.append("检测到错误详情: {}".format(sum(bool(message) for _, message in error_fields)))
         return "\n".join(lines)
+
+    def diagnostic_evidence(self, profile, stage):
+        _, folder, _ = self.location(profile)
+        if folder is None:
+            raise WorkflowError("请先运行该阶段，再生成诊断报告")
+        path = folder / stage / "agent.log"
+        records = []
+        sessions = {}
+        for line in diagnostic_tail(path).splitlines():
+            marker = re.match(r"^\[WD2MD\] 时序长图分段 [0-9]+/[0-9]+(?: · 子片 [12]/2)? · 原图 Y=[0-9]+–[0-9]+$", line)
+            if marker:
+                records.append(marker[0])
+                continue
+            step = re.match(
+                r"^\[(?:WD2MD|重试)\] F[0-9]+ · (?:重新分流|节点识别|连线核对|"
+                r"识别时序消息与条件|组装时序图|组装 PlantUML|校验 PlantUML|待补图)"
+                r"(?: [0-9]+/[0-9]+(?: · 子片 [12]/2)?)?", line,
+            )
+            if step:
+                records.append(step[0])
+                continue
+            if not line.startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind not in ("step_start", "step_finish", "reasoning", "text", "error", "tool_use"):
+                continue
+            detail = {"event": kind}
+            session = event.get("sessionID")
+            if isinstance(session, str) and re.fullmatch(r"ses_[A-Za-z0-9]+", session):
+                detail["session"] = sessions.setdefault(session, len(sessions) + 1)
+            if type(event.get("timestamp")) is int:
+                detail["timestamp_ms"] = event["timestamp"]
+            part = event.get("part")
+            if isinstance(part, dict) and kind in ("text", "reasoning"):
+                text = part.get("text")
+                detail["chars"] = len(text) if isinstance(text, str) else 0
+            if isinstance(part, dict) and kind == "step_finish":
+                reason = part.get("reason")
+                if reason in ("stop", "length", "content-filter", "tool-calls", "error", "other", "unknown"):
+                    detail["reason"] = reason
+                tokens = part.get("tokens")
+                if isinstance(tokens, dict):
+                    detail["tokens"] = {key: tokens[key] for key in ("input", "output", "reasoning")
+                                        if type(tokens.get(key)) is int}
+            records.append(detail)
+        return {"summary": self.diagnostic_summary(profile, stage, include_errors=True),
+                "recent_events": records[-60:]}
 
     def existing(self, profile):
         root, folder, state = self.location(profile)
@@ -901,7 +960,7 @@ class Workflow:
             path = output / "agent.log"
             with path.open("ab") as log:
                 start = log.tell()
-                self.run_command(args, work, env, log, 600)
+                self.run_command(args, work, env, log, WD2MD_SESSION_TIMEOUT)
             with path.open("rb") as events:
                 events.seek(start)
                 parts = []
@@ -1056,7 +1115,7 @@ class Workflow:
                 progress(phase, detail)
             try:
                 result = self.revision_model(folder, profile, work, prompt, (file,), sequence_segment=True)
-            except RevisionReplyError:
+            except (RevisionReplyError, CommandTimeout):
                 if not smaller:
                     save(path, {"split": True})
                 raise
@@ -1082,7 +1141,7 @@ class Workflow:
             self.check_cancel()
             try:
                 result = read_strip(strip, detail, index == 1)
-            except RevisionReplyError as error:
+            except (RevisionReplyError, CommandTimeout) as error:
                 if progress:
                     progress("缩小失败片段", detail)
                 with output.open("ab") as log:
@@ -1093,7 +1152,7 @@ class Workflow:
                     first = index == 1 and part == 1
                     try:
                         result = read_strip(fragment, fragment_detail, first, smaller=True)
-                    except RevisionReplyError as smaller_error:
+                    except (RevisionReplyError, CommandTimeout) as smaller_error:
                         _, top, _, core_start, core_end = fragment
                         raise WorkflowError("时序图第 {}（原图 Y={}–{}）：{}".format(
                             fragment_detail, top + core_start, top + core_end - 1, smaller_error)) from smaller_error
@@ -1115,6 +1174,8 @@ class Workflow:
             return ask("组装时序图", "", prompt, evidence)
         except RevisionReplyError as error:
             raise WorkflowError("组装时序图：{}，已重试一次".format(error)) from error
+        except CommandTimeout as error:
+            raise WorkflowError("组装时序图：{}".format(error)) from error
 
     def routed_revision(self, folder, state, profile, item, work, attachments, context):
         route = self.image_revision_route(folder, state, item)
@@ -1604,7 +1665,7 @@ class Workflow:
         try:
             with tempfile.TemporaryFile(mode="w+b") as events:
                 try:
-                    self.run_command(args, output, env, events, 600)
+                    self.run_command(args, output, env, events, WD2MD_SESSION_TIMEOUT)
                 finally:
                     events.seek(0)
                     with (output / "agent.log").open("ab") as log:
@@ -1856,7 +1917,7 @@ class Workflow:
                     except ProcessLookupError:
                         pass
                     self.check_cancel()
-                    raise WorkflowError("执行超时，请查看日志")
+                    raise CommandTimeout(timeout)
                 time.sleep(.15)
             self.check_cancel()
             if process.returncode:
