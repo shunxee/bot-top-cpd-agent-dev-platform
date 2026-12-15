@@ -11,7 +11,21 @@ sha256sum -c "$archive.sha256" &&
 tar -xzf "$archive"
 ```
 
-验证 SHA-256 后解压，进入 `cpd-offline-dev/source`。在这里修改源码并执行以下任一命令。
+验证 SHA-256 后解压，进入 `cpd-offline-dev/source`。在这里修改源码。日常改前端可以启动 Vite，正式交付时再运行完整打包。
+
+## 日常前端热更新
+
+先确认平台后端已启动。让 Windows 浏览器从局域网访问开发页时，在 Linux 运行：
+
+```bash
+CPD_DEV_HOST=0.0.0.0 ./scripts/rebuild-offline.sh --dev
+```
+
+用浏览器打开 `http://Linux部署机IP:5173`。修改 `web/` 下的 React 组件或样式，保存后 Vite 会热更新。首次启动用包内 npm 缓存安装依赖，后续启动会复用已安装依赖。省略 `CPD_DEV_HOST` 时只监听本机。开发端口可用 `CPD_DEV_PORT` 调整。
+
+开发页将 `/api` 代理到 `http://127.0.0.1:3000`。如果后端使用其他端口，可设置 `CPD_DEV_API=http://127.0.0.1:实际端口`。开发页的保存、删除和运行操作会作用于连接的后端。只调页面时可开启演示模式。改 Python 后端时需重启相应后端服务。
+
+## 正式构建与打包
 
 ```bash
 # 只构建前端，输出 source/dist

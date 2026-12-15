@@ -8,7 +8,23 @@ export PATH="$kit_dir/node/bin:$PATH"
 test -x "$kit_dir/node/bin/node" || { echo '缺少开发包内的 Node.js' >&2; exit 1; }
 
 cd "$source_dir"
-npm ci --offline --cache "$kit_dir/npm-cache" --no-audit --no-fund
+install_dependencies() {
+    npm ci --offline --cache "$kit_dir/npm-cache" --no-audit --no-fund
+    printf '%s\n' "$dependency_input" > "$dependency_marker"
+}
+
+dependency_marker=node_modules/.cpd-offline-lock
+dependency_input="$(sha256sum package-lock.json) $(node --version)"
+if [[ "${1:-}" == --dev ]]; then
+    shift
+    if [[ ! -x node_modules/.bin/vite || ! -f "$dependency_marker" ||
+          "$(cat "$dependency_marker")" != "$dependency_input" ]]; then
+        install_dependencies
+    fi
+    exec npm run dev -- "$@"
+fi
+
+install_dependencies
 npm run build
 if [[ "${1:-}" == --build-only ]]; then
     exit 0
