@@ -28,6 +28,15 @@ const log = [
   { type: 'text', part: { text: '已提取示例正文、参数表及联调流程图。' } },
 ].map(JSON.stringify).join('\n');
 
+const demoDevelopment = {
+  mode: 'full', small: 1, large: 1, untilPass: false, skill: 'cpd-development',
+  prompt: '验证状态查询的超时和重试。',
+  commands: { replace: [['./replace-sw.sh']], package: [['./package.sh']], deploy: [['./deploy.sh']] },
+  plans: [{ name: '联调验收', path: 'integration', runner: ['python3', '-m', 'pytest', '{case}'],
+    cases: ['test_status.py::test_success', 'test_status.py::test_timeout'] }],
+  smallPlan: '联调验收', largePlan: '联调验收',
+};
+
 function workflow(id) {
   const triage = id === 902;
   const pending = id === 903;
@@ -71,6 +80,7 @@ export function demoResponse(path) {
   const id = Number(match[1]);
   const endpoint = match[2];
   if (!endpoint) return workflow(id);
+  if (endpoint === 'development/settings') return demoDevelopment;
   const diagnostic = /^(word|develop|release)\/diagnostics$/.exec(endpoint);
   if (diagnostic) {
     const stage = diagnostic[1];

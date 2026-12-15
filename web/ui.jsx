@@ -1,6 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useState } from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { Check, ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
+import { Modal } from './Modal';
+
+export { Modal };
 
 export function Dot({ ready = false }) {
   return <i className={'dot' + (ready ? ' ready' : '')} />;
@@ -71,45 +74,6 @@ export function Heading({ title, text, children, level = 1 }) {
       </div>
       {children}
     </div>
-  );
-}
-
-export function Modal({ title, subtitle, close, children, wide = false }) {
-  const titleId = useId();
-  const ref = useRef(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog.showModal();
-    return () => {
-      if (dialog.open) dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className={wide ? 'modal modal-wide' : 'modal'}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
-      onClick={(event) => {
-        if (event.target === ref.current) close();
-      }}
-    >
-      <div className="modal-content">
-        <div className="modal-title">
-          <div>
-            <h2 id={titleId}>{title}</h2>
-            {subtitle && <p>{subtitle}</p>}
-          </div>
-          <button aria-label="关闭" className="icon-button" onClick={close}>
-            <X size={19} />
-          </button>
-        </div>
-        {children}
-      </div>
-    </dialog>
   );
 }
 

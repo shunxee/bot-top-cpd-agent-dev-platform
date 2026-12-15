@@ -40,6 +40,7 @@ import {
   Button,
   ConfirmButton,
   DeleteButton,
+  Field,
   Heading,
   Modal,
   Pager,
@@ -61,16 +62,9 @@ export const STAGES = [
   {
     id: 'develop',
     index: '02',
-    name: 'CPD 自动开发',
-    detail: '根据确认的需求，在 CPD 项目中生成或修改代码。',
+    name: 'CPD 开发与验证',
+    detail: '编排开发、SW 替换、出包、部署和 IT 测试。',
     icon: Braces,
-  },
-  {
-    id: 'release',
-    index: '03',
-    name: '出包、部署与 IT',
-    detail: '按流水线出包、部署和执行集成测试，交付已验证的代码。',
-    icon: Rocket,
   },
 ];
 
@@ -628,7 +622,6 @@ function WordPipeline({
   execution,
 }) {
   const [expanded, setExpanded] = useState(null);
-  const id = useId();
   const pendingImages = status === 'pending_images';
   const converted = status === 'done' || pendingImages;
   const files = node.files || [];
@@ -729,12 +722,34 @@ function WordPipeline({
       disabled: !reviewed,
     },
   ];
+  return <PipelineCard label="Word 转 Markdown Pipeline" nodes={nodes}
+    expanded={expanded} setExpanded={setExpanded}>{execution}</PipelineCard>;
+}
+
+function PipelineCard({ label, nodes, branches, expanded, setExpanded, children }) {
   return (
-    <section className="word-pipeline" aria-label="Word 转 Markdown Pipeline">
+    <section className="word-pipeline" aria-label={label}>
       <header className="pipeline-heading">
         <WorkflowIcon size={16} />
         <h2>Pipeline</h2>
       </header>
+      <PipelineTrack nodes={nodes} expanded={expanded} setExpanded={setExpanded} />
+      {branches ? <div className="development-branches">
+        {branches.map(({ key, title, enabled, nodes: steps }) => (
+          <section className="development-branch" key={key} data-enabled={enabled} aria-label={title}>
+            <h3>{title}<small>{enabled ? '已选' : '未选'}</small></h3>
+            <PipelineTrack nodes={steps} expanded={expanded} setExpanded={setExpanded} />
+          </section>
+        ))}
+      </div> : null}
+      {children}
+    </section>
+  );
+}
+
+function PipelineTrack({ nodes, expanded, setExpanded }) {
+  const id = useId();
+  return (
       <ol className="pipeline-track" role="list" style={{ '--step-count': nodes.length }}>
         {nodes.map(
           ({ key, title, label, icon: Icon, tone, action, detail, disabled }, index) => (
@@ -785,8 +800,6 @@ function WordPipeline({
           ),
         )}
       </ol>
-      {execution}
-    </section>
   );
 }
 
@@ -1081,6 +1094,297 @@ function formatBytes(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MiB';
 }
 
+const DEVELOP_STEPS = {
+  develop: ['开发', Braces], replace: ['替换 SW 文件', Layers3],
+  'small-it': ['小循环 IT', ListChecks], package: ['编译出包', Rocket],
+  deploy: ['部署', Upload], 'large-it': ['大循环 IT', ListChecks],
+};
+
+function TestPlanEditor({ cycle, settings, change, scan, busy }) {
+  const selection = cycle + 'Plan';
+  const [draft, setDraft] = useState(null);
+  const [cases, setCases] = useState([]);
+  const [error, setError] = useState('');
+  const active = settings.plans.find((plan) => plan.name === settings[selection]);
+  const edit = () => {
+    setDraft(active ? { ...active, runner: JSON.stringify(active.runner), original: active.name }
+      : { name: '', path: '', cases: [], runner: '["python3", "-m", "pytest", "{case}"]' });
+    setCases(active?.cases || []);
+    setError('');
+  };
+  const changeDraft = (patch) => setDraft((old) => ({ ...old, ...patch }));
+  return (
+    <section className="flow-section form">
+      <h3>{cycle === 'small' ? '小循环' : '大循环'}测试执行方案</h3>
+      <div className="development-detail-columns">
+        <div className="form">
+      <Dropdown label="测试执行方案" value={settings[selection]} disabled={busy}
+        items={settings.plans.map(({ name }) => ({ value: name, text: name }))}
+        onValueChange={(name) => { change({ [selection]: name }); setDraft(null); }} />
+      <div className="flow-actions">
+        {active ? <Button type="button" disabled={busy} onClick={edit}>编辑方案</Button> : null}
+        <Button type="button" disabled={busy} onClick={() => {
+          setDraft({ name: '', path: '', cases: [], runner: '["python3", "-m", "pytest", "{case}"]' });
+          setCases([]);
+          setError('');
+        }}>新建方案</Button>
+      </div>
+      {draft ? <>
+        <Field label="方案名称" value={draft.name} disabled={busy} onChange={(e) => changeDraft({ name: e.target.value })} />
+        <Field label="测试路径（相对测试项目目录）" value={draft.path} placeholder="留空扫描项目根目录"
+          disabled={busy} onChange={(e) => { changeDraft({ path: e.target.value, cases: [] }); setCases([]); }} />
+        <Button type="button" disabled={busy} onClick={async () => {
+          try {
+            setError('');
+            const found = await scan(draft.path);
+            setCases(found);
+            changeDraft({ cases: draft.cases.filter((item) => found.includes(item)) });
+            if (!found.length) setError('未找到 Python 测试函数、测试方法或可执行测试脚本。');
+          } catch (failure) { setError(failure.message); }
+        }}>扫描测试用例</Button>
+        <Field label="单用例命令（JSON argv，{case} 为用例标识）" value={draft.runner} disabled={busy}
+          onChange={(e) => changeDraft({ runner: e.target.value })} />
+      </> : null}
+      {error ? <p role="alert" className="error">{error}</p> : null}
+        </div>
+        <div className="form development-detail-aside">
+          <h4>测试用例{draft ? ' · 已选 ' + draft.cases.length : active ? ' · ' + active.cases.length : ''}</h4>
+          {!draft ? (active?.cases.length ? <ul className="development-cases">{active.cases.map((item) =>
+            <li key={item}>{item}</li>)}</ul> : <p>选择已有方案，或新建方案后扫描用例。</p>) : null}
+          {draft && cases.length ? <div className="development-cases">
+          <Button type="button" disabled={busy} onClick={() => changeDraft({ cases })}>全选 {cases.length} 项</Button>
+          {cases.map((item) => (
+            <label key={item} className="check-field">
+              <input type="checkbox" disabled={busy} checked={draft.cases.includes(item)} onChange={(e) =>
+                changeDraft({ cases: e.target.checked ? [...draft.cases, item] : draft.cases.filter((id) => id !== item) })} />
+              {item}
+            </label>
+          ))}
+        </div> : null}
+        {draft ? <Button type="button" kind="primary" disabled={busy || !draft.name.trim() || !draft.cases.length}
+          onClick={async () => {
+            try {
+              const name = draft.name.trim();
+              const plan = { name, path: draft.path, cases: draft.cases, runner: JSON.parse(draft.runner) };
+              const plans = [...settings.plans.filter((item) => item.name !== name && item.name !== draft.original), plan];
+              const patch = { plans, [selection]: name };
+              for (const key of ['smallPlan', 'largePlan']) {
+                if (draft.original && settings[key] === draft.original) patch[key] = name;
+              }
+              await change(patch, true);
+              setDraft(null);
+            } catch (failure) { setError(failure.message); }
+          }}>保存执行方案</Button> : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DevelopmentWorkspace({ base, workflow, skills, busy, modelReady, demo, action, refresh, notify }) {
+  const [settings, setSettings] = useState(null);
+  const [expanded, setExpanded] = useState(null);
+  const [commandText, setCommandText] = useState({});
+  const run = workflow.developmentRun;
+  const node = workflow.stages.develop;
+  const [testBoard, setTestBoard] = useState('small-it');
+  const [debugStage, setDebugStage] = useState(null);
+  const [answers, setAnswers] = useState([]);
+  const running = run?.status === 'running';
+  useEffect(() => {
+    const controller = new AbortController();
+    api(base + '/development/settings', { signal: controller.signal }).then((value) => {
+      if (!controller.signal.aborted && value?.mode) setSettings(value);
+    }).catch((error) => { if (!controller.signal.aborted) notify(error.message); });
+    return () => controller.abort();
+  }, [base]);
+
+  if (!settings) return <p role="status">正在加载流程编排…</p>;
+  const config = running || run?.status === 'question' ? run.settings : settings;
+  const mode = config.mode;
+  const smallEnabled = mode === 'small' || mode === 'full';
+  const largeEnabled = mode === 'large' || mode === 'full';
+  const sections = [...(smallEnabled ? ['small-it'] : []), ...(largeEnabled ? ['large-it'] : [])];
+  const disabled = Boolean(demo || busy || run?.status === 'question');
+  const update = async (patch, persist = false) => {
+    const next = { ...settings, ...patch };
+    if (persist) setSettings(await api(base + '/development/settings', { method: 'POST', body: next }));
+    else setSettings(next);
+  };
+  const persist = () => update({ commands: Object.fromEntries(Object.entries(settings.commands)
+    .map(([key, value]) => [key, commandText[key] === undefined ? value : JSON.parse(commandText[key])])) }, true);
+  const events = (run?.events || []).filter(({ step, cycle, key }) =>
+    !expanded || expanded === 'fork' || expanded === (key || (step === 'develop' ? cycle + '-develop' : step)));
+  const activeBoard = sections.includes(testBoard) ? testBoard : sections[0];
+  const cycle = activeBoard === 'small-it' ? 'small' : 'large';
+  const snapshotPlan = run?.settings?.plans?.[run.settings[cycle + 'Plan']];
+  const selectedPlan = snapshotPlan || settings.plans.find((plan) => plan.name === settings[cycle + 'Plan']);
+  const results = run?.results?.[activeBoard] || Object.fromEntries((selectedPlan?.cases || []).map((item) => [item, 'pending']));
+  const caseGroups = [
+    ['未执行', ['pending']], ['已执行', ['passed', 'failed']], ['成功', ['passed']], ['失败', ['failed']],
+  ];
+  const launch = (body = {}) => action(async () => {
+    if (run?.status !== 'question') await persist();
+    await refresh(await api(base + '/development/run', { method: 'POST', body }));
+    setAnswers([]);
+  });
+  const nodeCard = (cycle, step) => {
+    const key = step === 'develop' ? cycle + '-develop' : step;
+    const [title, icon] = DEVELOP_STEPS[step];
+    const tone = run?.steps?.[key] || 'pending';
+    const current = run?.current?.step === step && run.current.cycle === cycle;
+    return {
+      key, title, icon, tone, label: current ? '第 ' + run.current.round + ' 轮 · ' + LABELS[tone] : LABELS[tone],
+      detail: step.endsWith('-it') ? <TestPlanEditor cycle={cycle} settings={settings} change={update}
+        scan={async (path) => (await api(base + '/development/cases', { method: 'POST', body: { path } })).cases}
+        busy={disabled} />
+        : <section className="flow-section form">
+          <h3>{title}{step === 'develop' ? '设置' : '命令'}</h3>
+          <div className="development-detail-columns">
+            {step === 'develop' ? <>
+              <div className="form">
+                <Dropdown label="执行技能" disabled={disabled} value={settings.skill}
+                  items={skills.map(({ name }) => ({ value: name, text: name }))} onValueChange={(skill) => update({ skill })} />
+                <p>两条分支共用开发技能。每轮开发都会读取已确认的需求。</p>
+              </div>
+              <label className="field">开发补充说明
+                <textarea rows={4} value={settings.prompt} disabled={disabled} onChange={(e) => update({ prompt: e.target.value })} />
+              </label>
+            </> : <>
+              <div className="form">
+                <p>命令在 CPD 项目目录执行，每条命令写成 JSON argv 数组。</p>
+                {step === 'replace' ? <p>填入替换已部署 SW 文件所需的命令。</p> : null}
+              </div>
+              <label className="field">命令数组
+                <textarea rows={5} className="mono-input" disabled={disabled}
+                  value={commandText[step] ?? JSON.stringify(settings.commands[step] || [], null, 2)}
+                  onChange={(e) => setCommandText({ ...commandText, [step]: e.target.value })} />
+              </label>
+            </>}
+          </div>
+        </section>,
+    };
+  };
+  const branches = [
+    { key: 'small', title: '小循环', enabled: smallEnabled, nodes: ['develop', 'replace', 'small-it'].map((step) => nodeCard('small', step)) },
+    { key: 'large', title: '大循环', enabled: largeEnabled, nodes: ['develop', 'package', 'deploy', 'large-it'].map((step) => nodeCard('large', step)) },
+  ];
+  const toggleBranch = (branch, checked) => {
+    const small = branch === 'small' ? checked : smallEnabled;
+    const large = branch === 'large' ? checked : largeEnabled;
+    update({ mode: small && large ? 'full' : small ? 'small' : large ? 'large' : 'none' });
+  };
+  const fork = {
+    key: 'fork', title: '流程选择', icon: WorkflowIcon, tone: mode === 'none' ? 'pending' : 'ready',
+    label: mode === 'full' ? '小循环 → 大循环' : mode === 'small' ? '仅小循环' : mode === 'large' ? '仅大循环' : '未选择分支',
+    detail: (
+      <section className="flow-section form">
+        <h3>流程编排</h3>
+        <div className="development-detail-columns">
+          {branches.map(({ key, title, enabled }) => (
+            <section className="form development-branch-config" key={key}>
+              <label className="check-field"><input type="checkbox" checked={enabled} disabled={disabled}
+                onChange={(e) => toggleBranch(key, e.target.checked)} />执行{title}</label>
+              <Field label={title + '次数'} type="number" min={1} max={30} value={settings[key]}
+                disabled={disabled || !enabled || (key === 'small' && settings.untilPass)}
+                onChange={(e) => update({ [key]: Number(e.target.value) })} />
+              {key === 'small' ? <label className="check-field">
+                <input type="checkbox" checked={settings.untilPass} disabled={disabled || !enabled}
+                  onChange={(e) => update({ untilPass: e.target.checked })} />持续跑小循环直至 IT 通过
+              </label> : <p>同时启用两条分支时，小循环通过后再开始大循环的开发。</p>}
+            </section>
+          ))}
+        </div>
+      </section>
+    ),
+  };
+  return (
+    <div className="form">
+      <PipelineCard label="CPD 开发与验证 Pipeline" nodes={[fork]} branches={branches}
+        expanded={expanded} setExpanded={setExpanded}>
+        <div className="flow-actions development-run-actions">
+          <Button type="button" disabled={disabled} onClick={() => action(async () => {
+            await persist();
+            notify('编排已保存');
+          })}>保存编排</Button>
+          {running ? <Button type="button" onClick={() => action(async () =>
+            refresh(await api(base + '/stop', { method: 'POST', body: {} })))}>停止运行</Button>
+            : <ConfirmButton label="开始开发与验证" detail="将运行所选流程、SW 替换或部署命令及保存的测试方案。"
+              disabled={disabled || mode === 'none' || !workflow.wordReview || !modelReady}
+              onConfirm={launch} kind="primary">开始开发与验证</ConfirmButton>}
+          {run?.status ? <Status status={run.status} /> : null}
+        </div>
+        {!workflow.wordReview ? <p>运行前须在 Word 转 Markdown 页面确认文稿。</p> : null}
+        {run?.error ? <p className="error" role="alert">{run.error}</p> : null}
+      </PipelineCard>
+      {run?.status === 'question' ? <section className="flow-section form">
+        <h2>等待开发澄清</h2>
+        {node.questions.map(({ question, options }, index) => <div className="form" key={index}>
+          <Field label={question} value={answers[index] || ''} onChange={(e) =>
+            setAnswers(Object.assign([...answers], { [index]: e.target.value }))} />
+          {options?.length ? <Dropdown label={question + ' · 选项'} value={answers[index] || ''}
+            items={options.map((option) => ({ value: option, text: option }))}
+            onValueChange={(value) => setAnswers(Object.assign([...answers], { [index]: value }))} /> : null}
+        </div>)}
+        <Button disabled={busy || node.questions.some((_, index) => !answers[index]?.trim())}
+          onClick={() => launch({ responses: answers })}>提交回答并继续</Button>
+      </section> : null}
+      {activeBoard ? <section className="flow-section form">
+        <h2>验证看板</h2>
+        <Dropdown label="查看测试详情" value={activeBoard} items={sections.filter((key) => key.endsWith('-it'))
+          .map((key) => ({ value: key, text: DEVELOP_STEPS[key][0] }))} onValueChange={setTestBoard} />
+        <div className="development-board">
+          {caseGroups.map(([label, statuses]) => {
+            const names = Object.entries(results).filter(([, status]) => statuses.includes(status)).map(([name]) => name);
+            return <section className="panel development-result" key={label}>
+              <h3>{label} <strong>{names.length}</strong></h3>
+              {names.length ? <ul>{names.map((name) => <li key={name}>{name}</li>)}</ul> : <p>暂无用例</p>}
+            </section>;
+          })}
+        </div>
+      </section> : null}
+      <section className="flow-section form">
+        <h2>步骤日志</h2>
+        {expanded && expanded !== 'fork' ? <p>当前步骤 · {expanded.endsWith('-develop') ? '开发' : DEVELOP_STEPS[expanded]?.[0]}</p> : null}
+        {expanded && <Button type="button" onClick={() => setExpanded(null)}>显示所有步骤</Button>}
+        {events.length ? <ol className="development-events">
+          {[...events].reverse().map(({ time, step, round, message }, index) => (
+            <li key={time + ':' + index}><time>{new Date(time * 1000).toLocaleTimeString()}</time>
+              <strong>【{DEVELOP_STEPS[step]?.[0]}】第 {round} 轮</strong> {message}</li>
+          ))}
+        </ol> : <p>当前范围暂无步骤记录。</p>}
+      </section>
+      <div className="flow-actions">
+        <Button onClick={() => setDebugStage('develop')}>开发诊断</Button>
+        <Button onClick={() => setDebugStage('release')}>部署与测试诊断</Button>
+        {workflow.stages.release.files?.includes('cpd-delivery.zip') ? <a className="button secondary" download
+          href={assetUrl(base + '/files/release/cpd-delivery.zip')}>下载代码包</a> : null}
+      </div>
+      {workflow.stages.release.status === 'done' && (
+        <form className="flow-section form" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          action(async () => {
+            const result = await api(base + '/push', { method: 'POST',
+              body: { remote: fields.get('remote'), branch: fields.get('branch') } });
+            notify('已推送 ' + result.remote + '/' + result.branch);
+            refresh(await api(base));
+          });
+        }}>
+          <h2>Git 交付</h2>
+          <Field label="Git remote 名称" name="remote" defaultValue="origin" required />
+          <Field label="目标分支" name="branch" required />
+          <label className="check-field"><input type="checkbox" required />确认提交并推送本次变更</label>
+          <Button type="submit" disabled={busy || demo}>提交并推送</Button>
+        </form>
+      )}
+      {debugStage && <DiagnosticSummary base={base} stage={debugStage} demo={demo} close={() => setDebugStage(null)} />}
+      <ActivityConsole url={base + '/activity/' + (expanded && expanded !== 'develop' ? 'release' : 'develop')}
+        running={running} version={workflow.runId} status={node.status} />
+    </div>
+  );
+}
+
 export function WorkflowPage({
   page,
   demo,
@@ -1096,7 +1400,6 @@ export function WorkflowPage({
   const [workflow, setWorkflow] = useState(null);
   const [skills, setSkills] = useState([]);
   const [working, setWorking] = useState(false);
-  const [automatic, setAutomatic] = useState(false);
   const [tab, setTab] = useState('run');
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const base = profile ? 'workflow/' + profile.id : null;
@@ -1281,7 +1584,7 @@ export function WorkflowPage({
   const header = stage ? (
     <Heading title={stage.name} text={stage.detail}>
       <div className="workflow-heading-actions">
-        {base && authenticated ? (
+        {page === 'word' && base && authenticated ? (
           <Button type="button" onClick={() => setDiagnosticsOpen(true)}>
             <FileSearch size={15} /> 生成诊断摘要
           </Button>
@@ -1393,39 +1696,9 @@ export function WorkflowPage({
                 核对 PDF 与 Markdown <ArrowRight size={15} />
               </Button>
             ) : next ? (
-              <div className="flow-actions">
-                {workflow.source &&
-                workflow.stages.release.pipeline &&
-                modelReady &&
-                workflow.stages[next.id].status !== 'question' ? (
-                  <>
-                    <label className="check-field">
-                      <input
-                        type="checkbox"
-                        checked={automatic}
-                        onChange={(event) => setAutomatic(event.target.checked)}
-                      />
-                      确认执行出包、部署与 IT
-                    </label>
-                    <Button
-                      disabled={busy || !automatic}
-                      kind="primary"
-                      onClick={() =>
-                        action(() =>
-                          post(next.id + '/run', { automatic: true }),
-                        )
-                      }
-                    >
-                      <Play size={15} />
-                      一键运行
-                    </Button>
-                  </>
-                ) : (
-                  <Button kind="primary" onClick={() => navigate(next.id)}>
-                    打开当前节点 <ArrowRight size={15} />
-                  </Button>
-                )}
-              </div>
+              <Button kind="primary" onClick={() => navigate(next.id)}>
+                打开当前节点 <ArrowRight size={15} />
+              </Button>
             ) : (
               <ConfirmButton
                 label="新建工作流"
@@ -1440,7 +1713,11 @@ export function WorkflowPage({
             )}
           </section>
         ) : null}
-        {stage && node ? (
+        {page === 'develop' && workflow ? (
+          <DevelopmentWorkspace key={workflow.runId || 'pending'} base={base} workflow={workflow} skills={skills}
+            busy={busy} demo={demo} modelReady={modelReady} action={action} refresh={setWorkflow} notify={notify} />
+        ) : null}
+        {page === 'word' && node ? (
           <>
             <Tabs
               items={[

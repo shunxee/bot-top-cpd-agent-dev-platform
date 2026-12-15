@@ -54,6 +54,7 @@ const availablePages = [
 const settingsSections = ['profiles', 'model'];
 
 function pageFromRoute(route) {
+  if (route === 'release') return 'develop';
   if (settingsSections.includes(route)) return 'settings';
   return availablePages.includes(route) ? route : 'home';
 }

@@ -179,16 +179,21 @@ def export_code(target, patch, files):
                 archive.writestr("files/" + name, data)
 
 
+def validated_commands(commands, minimum=1):
+    if not isinstance(commands, list) or not minimum <= len(commands) <= 20:
+        raise WorkflowError("流水线阶段的命令数量无效")
+    for args in commands:
+        if (not isinstance(args, list) or not 1 <= len(args) <= 100 or
+                any(not isinstance(arg, str) or not arg or "\x00" in arg or len(arg) > 4096 for arg in args)):
+            raise WorkflowError("流水线命令须为 argv 字符串数组")
+    return commands
+
+
 def validated_pipeline(value):
     if not isinstance(value, dict) or set(value) != {"package", "deploy", "it"}:
         raise WorkflowError("流水线 JSON 须包含 package、deploy、it 三组命令")
     for commands in value.values():
-        if not isinstance(commands, list) or not 1 <= len(commands) <= 20:
-            raise WorkflowError("每个流水线阶段需要 1–20 条命令")
-        for args in commands:
-            if (not isinstance(args, list) or not 1 <= len(args) <= 100 or
-                    any(not isinstance(arg, str) or not arg or "\x00" in arg or len(arg) > 4096 for arg in args)):
-                raise WorkflowError("流水线命令须为 argv 字符串数组")
+        validated_commands(commands)
     return value
 
 

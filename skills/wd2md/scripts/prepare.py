@@ -409,8 +409,9 @@ def run_pandoc(binary: str, doc: Path, folder: Path, md: Path, media: Path) -> N
                        encoding="utf-8", errors="replace")
     except (OSError, subprocess.CalledProcessError) as exc:
         raise PandocUnavailable("Pandoc 不可用，请安装 Pandoc 3.x 或检查 --pandoc-bin：" + binary) from exc
+    numbering_filter = Path(__file__).resolve().with_name("remove_empty_numbering.lua")
     subprocess.run([binary, str(doc), "-t", "gfm", "--wrap=none",
-                    "--extract-media=" + media.as_posix(), "-o", str(md)],
+                    "--lua-filter", str(numbering_filter), "--extract-media=" + media.as_posix(), "-o", str(md)],
                    cwd=folder, check=True, capture_output=True, encoding="utf-8", errors="replace")
 
 
