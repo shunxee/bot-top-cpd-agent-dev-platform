@@ -1234,7 +1234,7 @@ function DevelopmentWorkspace({ base, workflow, skills, busy, modelReady, demo, 
     const tone = run?.steps?.[key] || 'pending';
     const current = run?.current?.step === step && run.current.cycle === cycle;
     return {
-      key, title, icon, tone, label: current ? '第 ' + run.current.round + ' 轮 · ' + LABELS[tone] : LABELS[tone],
+      key, title: step.endsWith('-it') ? 'IT' : title, icon, tone, label: current ? '第 ' + run.current.round + ' 轮 · ' + LABELS[tone] : LABELS[tone],
       detail: step.endsWith('-it') ? <TestPlanEditor cycle={cycle} settings={settings} change={update}
         scan={async (path) => (await api(base + '/development/cases', { method: 'POST', body: { path } })).cases}
         busy={disabled} />
